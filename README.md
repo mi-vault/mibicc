@@ -13,19 +13,20 @@ Detailed architectural decisions, edge cases, and learnings are documented in th
 
 ## Architecture
 
-`mibicc` is constructed incrementally following modern compiler construction principles:
-
 ```
-[ Source C Code ]
+[ Source C File / stdin / -e ]
         │
         ▼
-   [ Tokenizer ]
+   [ tokenize.c ]  (Lexing, comments, multi-line caret diagnostics)
         │
         ▼
- [ Recursive Descent Parser ] -> Abstract Syntax Tree (AST)
+   [ parse.c ]     (Recursive descent AST, lexical scopes, function defs)
         │
         ▼
-  [ Stack Machine Code Generator ]
+   [ type.c ]      (Bottom-up type propagation & pointer scaling)
+        │
+        ▼
+   [ codegen.c ]   (Stack-machine x86-64 emission)
         │
         ├──> x86-64 Linux (System V ABI)
         └──> x86-64 Windows (Microsoft x64 ABI)
@@ -36,30 +37,28 @@ Detailed architectural decisions, edge cases, and learnings are documented in th
 
 ## Features
 
-- **Dependency-Free**: Pure C99 using only standard headers (`stdio.h`, `stdlib.h`, `string.h`, `ctype.h`).
-- **AST-Based Parser**: Full recursive descent parser generating explicit `Node` trees with precedence levels.
-- **Stack Machine Codegen**: Emits x86-64 assembly utilizing `push`, `pop`, `imul`, `cqo`, and `idiv`.
-- **Visual Diagnostics**: Clang-style error diagnostics with source line printing and `^` caret pointing.
-- **Cross-Platform Target Flags**: Supports `--target=linux` and `--target=windows`.
+- **Dependency-Free**: Pure C99 using only standard headers (`stdio.h`, `stdlib.h`, `string.h`, `ctype.h`, `errno.h`, `limits.h`).
+- **Modular Codebase**: Split cleanly across `src/mibicc.h`, `tokenize.c`, `parse.c`, `type.c`, `codegen.c`, and `main.c`.
+- **Full C Function Definitions & Calls**: Recursive functions, `void`, forward declarations, pointer returns, and up to 6 parameters on both Linux and Windows ABIs.
+- **Lexical Block Scoping**: Nested `{ ... }` shadowing and loop-scoped `for (int i = 0; ...)` variables.
+- **File & CLI Input**: Compile `.c` files (`./mibicc file.c -o out.s`), `stdin` (`-`), or inline snippets (`-e "..."`).
+- **Visual Diagnostics**: File, line-number, and `^` caret error pointers across multi-line files.
 
 ## Usage
 
 ```bash
-# Compile expressions, function calls, local variables, and control flow to x86-64 assembly
-./mibicc "sum = 0; for (i = 1; i <= 10; i = i + 1) sum = sum + i; return sum;" > out.s
+# Compile a C source file to x86-64 assembly
+./mibicc program.c -o out.s
 
-# Function call passing arguments via System V AMD64 or Windows x64 ABI
-./mibicc "return add(20, 22);" > out.s
+# Compile an inline multi-function C snippet
+./mibicc -e "int fib(int n) { if (n <= 1) return n; return fib(n-1) + fib(n-2); } int main(void) { return fib(10); }" -o out.s
 
-# Pointer address-of and dereference
-./mibicc "x = 3; p = &x; *p = 42; return x;" > out.s
-
-# Arrays, pointer arithmetic, and sizeof
-./mibicc "int a[4]; for (int i = 0; i < 4; i = i + 1) a[i] = i * 10; return a[3];" > out.s
+# Compile from stdin
+echo "int main(void) { return 42; }" | ./mibicc - -o out.s
 
 # Specify a target ABI explicitly
-./mibicc --target=linux "val = 10; if (val == 10) return add(20, 22); else return 0;" > out.s
-./mibicc --target=windows "return win_add(20, 22);" > out.s
+./mibicc --target=linux program.c -o out.s
+./mibicc --target=windows program.c -o out.s
 
 # Assemble and link with GCC or Clang
 gcc -static -o out out.s
@@ -82,8 +81,10 @@ echo $?  # Outputs the evaluated result
 - [x] **Step 11:** Function calls with System V and Windows x64 calling conventions
 - [x] **Step 12:** Pointer operations and dereferencing (`&`, `*`)
 - [x] **Step 13:** Pointer arithmetic and arrays (`int`, `[]`, `sizeof`)
-- [ ] **Step 14:** Structs, unions, and typedefs
-- [ ] **Step 15:** Self-hosting
+- [x] **Step 14:** Function definitions, lexical scoping, file I/O, and modularization
+- [ ] **Step 15:** Global variables, `char` type, and string literals
+- [ ] **Step 16:** Structs, unions, and typedefs
+- [ ] **Step 17:** Self-hosting
 
 ## Building and Testing
 

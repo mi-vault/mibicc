@@ -1,0 +1,822 @@
+#include "mibicc.h"
+#include <limits.h>
+#include <string.h>
+
+typedef struct VarScope VarScope;
+struct VarScope {
+    VarScope *next;
+    char *name;
+    int len;
+    Var *var;
+};
+
+typedef struct Scope Scope;
+struct Scope {
+    Scope *next;
+    VarScope *vars;
+};
+
+// Per-function and top-level parser state
+static Var *locals;
+static Var **locals_tail;
+static Scope *scope;
+static Function *functions;
+static int parse_depth;
+
+static void enter_depth(Token *tok) {
+    if (++parse_depth > 256)
+        error_tok(tok, "syntax nesting exceeds compiler limit");
+}
+
+static void leave_depth(void) {
+    parse_depth--;
+}
+
+static void enter_scope(void) {
+    Scope *sc = xcalloc(1, sizeof(Scope));
+    sc->next = scope;
+    scope = sc;
+}
+
+static void leave_scope(void) {
+    scope = scope->next;
+}
+
+static void push_scope(Var *var) {
+    VarScope *vs = xcalloc(1, sizeof(VarScope));
+    vs->name = var->name;
+    vs->len = var->len;
+    vs->var = var;
+    vs->next = scope->vars;
+    scope->vars = vs;
+}
+
+static Var *find_var(Token *tok) {
+    for (Scope *sc = scope; sc; sc = sc->next) {
+        for (VarScope *vs = sc->vars; vs; vs = vs->next) {
+            if (vs->len == tok->len && memcmp(vs->name, tok->loc, (size_t)tok->len) == 0)
+                return vs->var;
+        }
+    }
+    return NULL;
+}
+
+static Var *find_var_current_scope(Token *tok) {
+    for (VarScope *vs = scope->vars; vs; vs = vs->next) {
+        if (vs->len == tok->len && memcmp(vs->name, tok->loc, (size_t)tok->len) == 0)
+            return vs->var;
+    }
+    return NULL;
+}
+
+static Var *new_lvar(Token *tok, Type *ty) {
+    if (find_var_current_scope(tok))
+        error_tok(tok, "redeclaration of variable");
+
+    Var *v = xcalloc(1, sizeof(Var));
+    v->name = tok->loc;
+    v->len = tok->len;
+    v->ty = ty;
+    *locals_tail = v;
+    locals_tail = &v->next;
+    push_scope(v);
+    return v;
+}
+
+static Function *find_func(const char *name) {
+    for (Function *fn = functions; fn; fn = fn->next) {
+        if (strcmp(fn->name, name) == 0)
+            return fn;
+    }
+    return NULL;
+}
+
+static Function *register_func_decl(Token *name_tok, Type *ty) {
+    char *name = strndup_len(name_tok->loc, name_tok->len);
+    Function *existing = find_func(name);
+    if (existing) {
+        existing->ty = ty;
+        return existing;
+    }
+    Function *fn = xcalloc(1, sizeof(Function));
+    fn->name = name;
+    fn->ty = ty;
+    fn->next = functions;
+    functions = fn;
+    return fn;
+}
+
+static bool is_typename(Token *tok) {
+    return equal(tok, "int") || equal(tok, "void");
+}
+
+static long get_number(Token *tok) {
+    if (tok->kind != TK_NUM)
+        error_tok(tok, "expected a number");
+    return tok->val;
+}
+
+// Node constructors
+static Node *new_node(NodeKind kind, Token *tok) {
+    Node *node = xcalloc(1, sizeof(Node));
+    node->kind = kind;
+    node->tok = tok;
+    return node;
+}
+
+static Node *new_num(long val, Token *tok) {
+    Node *node = new_node(ND_NUM, tok);
+    node->val = val;
+    return node;
+}
+
+static Node *new_unary(NodeKind kind, Node *expr, Token *tok) {
+    Node *node = new_node(kind, tok);
+    node->lhs = expr;
+    return node;
+}
+
+static Node *new_binary(NodeKind kind, Node *lhs, Node *rhs, Token *tok) {
+    // Safe integer constant folding (two's complement, never divides by zero)
+    if (lhs->kind == ND_NUM && rhs->kind == ND_NUM) {
+        unsigned long a = (unsigned long)lhs->val;
+        unsigned long b = (unsigned long)rhs->val;
+        switch (kind) {
+        case ND_ADD:
+            return new_num((long)(a + b), tok);
+        case ND_SUB:
+            return new_num((long)(a - b), tok);
+        case ND_MUL:
+            return new_num((long)(a * b), tok);
+        case ND_DIV:
+            if (rhs->val != 0 && !(lhs->val == LONG_MIN && rhs->val == -1))
+                return new_num(lhs->val / rhs->val, tok);
+            break;
+        default:
+            break;
+        }
+    }
+
+    Node *node = new_node(kind, tok);
+    node->lhs = lhs;
+    node->rhs = rhs;
+    return node;
+}
+
+static Node *new_var_node(Var *var, Token *tok) {
+    Node *node = new_node(ND_VAR, tok);
+    node->var = var;
+    return node;
+}
+
+// Forward declarations for recursive descent
+static Type *declspec(Token **rest, Token *tok);
+static Type *declarator(Token **rest, Token *tok, Type *ty, Token **name_tok, bool allow_abstract);
+static Node *declaration(Token **rest, Token *tok);
+static Node *compound_stmt(Token **rest, Token *tok);
+static Node *stmt(Token **rest, Token *tok);
+static Node *expr(Token **rest, Token *tok);
+static Node *assign(Token **rest, Token *tok);
+static Node *equality(Token **rest, Token *tok);
+static Node *relational(Token **rest, Token *tok);
+static Node *add(Token **rest, Token *tok);
+static Node *mul(Token **rest, Token *tok);
+static Node *unary(Token **rest, Token *tok);
+static Node *postfix(Token **rest, Token *tok);
+static Node *primary(Token **rest, Token *tok);
+
+static Node *new_add(Node *lhs, Node *rhs, Token *tok) {
+    add_type(lhs);
+    add_type(rhs);
+
+    if (is_integer(lhs->ty) && is_integer(rhs->ty))
+        return new_binary(ND_ADD, lhs, rhs, tok);
+
+    if (lhs->ty->base && rhs->ty->base)
+        error_tok(tok, "invalid operands");
+
+    // Canonicalize num + ptr to ptr + num
+    if (!lhs->ty->base && rhs->ty->base) {
+        Node *tmp = lhs;
+        lhs = rhs;
+        rhs = tmp;
+    }
+
+    rhs = new_binary(ND_MUL, rhs, new_num(lhs->ty->base->size, tok), tok);
+    Node *node = new_binary(ND_ADD, lhs, rhs, tok);
+    node->ty = lhs->ty->kind == TY_ARRAY ? pointer_to(lhs->ty->base) : lhs->ty;
+    return node;
+}
+
+static Node *new_sub(Node *lhs, Node *rhs, Token *tok) {
+    add_type(lhs);
+    add_type(rhs);
+
+    if (is_integer(lhs->ty) && is_integer(rhs->ty))
+        return new_binary(ND_SUB, lhs, rhs, tok);
+
+    if (lhs->ty->base && is_integer(rhs->ty)) {
+        rhs = new_binary(ND_MUL, rhs, new_num(lhs->ty->base->size, tok), tok);
+        Node *node = new_binary(ND_SUB, lhs, rhs, tok);
+        node->ty = lhs->ty->kind == TY_ARRAY ? pointer_to(lhs->ty->base) : lhs->ty;
+        return node;
+    }
+
+    if (lhs->ty->base && rhs->ty->base) {
+        Node *node = new_binary(ND_SUB, lhs, rhs, tok);
+        node->ty = ty_int;
+        return new_binary(ND_DIV, node, new_num(lhs->ty->base->size, tok), tok);
+    }
+
+    error_tok(tok, "invalid operands");
+    return NULL;
+}
+
+// declspec = "void" | "int"
+static Type *declspec(Token **rest, Token *tok) {
+    if (equal(tok, "void")) {
+        *rest = tok->next;
+        return ty_void;
+    }
+    if (equal(tok, "int")) {
+        *rest = tok->next;
+        return ty_int;
+    }
+    error_tok(tok, "expected type name");
+    return NULL;
+}
+
+// func-params = ( "void" | param ("," param)* )? ")"
+static Type *func_params(Token **rest, Token *tok, Type *ty) {
+    if (equal(tok, "void") && equal(tok->next, ")")) {
+        *rest = tok->next->next;
+        return func_type(ty);
+    }
+
+    Type head;
+    head.next = NULL;
+    Type *cur = &head;
+    int nparams = 0;
+
+    while (!equal(tok, ")")) {
+        if (cur != &head)
+            tok = skip(tok, ",");
+
+        if (++nparams > 6)
+            error_tok(tok, "too many function parameters (max 6)");
+
+        Type *basety = declspec(&tok, tok);
+        Token *param_name = NULL;
+        Type *pty = declarator(&tok, tok, basety, &param_name, true);
+        if (pty->kind == TY_VOID)
+            error_tok(tok, "parameter cannot have void type");
+        if (pty->kind == TY_ARRAY)
+            pty = pointer_to(pty->base);
+
+        Type *copy = copy_type(pty);
+        copy->name = param_name;
+        cur = cur->next = copy;
+    }
+
+    *rest = tok->next;
+    Type *fty = func_type(ty);
+    fty->params = head.next;
+    return fty;
+}
+
+// type-suffix = "(" func-params | "[" num "]" type-suffix | e
+static Type *type_suffix(Token **rest, Token *tok, Type *ty) {
+    if (equal(tok, "("))
+        return func_params(rest, tok->next, ty);
+
+    if (equal(tok, "[")) {
+        enter_depth(tok);
+        Token *num_tok = tok->next;
+        long sz = get_number(num_tok);
+        if (sz <= 0)
+            error_tok(num_tok, "array size must be positive");
+        tok = skip(num_tok->next, "]");
+        ty = type_suffix(rest, tok, ty);
+        leave_depth();
+        return array_of(ty, (int)sz);
+    }
+
+    *rest = tok;
+    return ty;
+}
+
+// declarator = "*"* ident? type-suffix
+static Type *declarator(Token **rest, Token *tok, Type *ty, Token **name_tok, bool allow_abstract) {
+    while (consume(&tok, tok, "*"))
+        ty = pointer_to(ty);
+
+    if (tok->kind == TK_IDENT) {
+        if (name_tok)
+            *name_tok = tok;
+        return type_suffix(rest, tok->next, ty);
+    }
+
+    if (allow_abstract) {
+        if (name_tok)
+            *name_tok = NULL;
+        return type_suffix(rest, tok, ty);
+    }
+
+    error_tok(tok, "expected a variable name");
+    return NULL;
+}
+
+// declaration = declspec declarator ("=" assign)? ("," declarator ("=" assign)?)* ";"
+static Node *declaration(Token **rest, Token *tok) {
+    Token *start = tok;
+    Type *basety = declspec(&tok, tok);
+
+    Node head;
+    head.next = NULL;
+    Node *cur = &head;
+
+    int i = 0;
+    while (!equal(tok, ";")) {
+        if (i++ > 0)
+            tok = skip(tok, ",");
+
+        Token *name_tok = NULL;
+        Type *ty = declarator(&tok, tok, basety, &name_tok, false);
+        if (ty->kind == TY_VOID)
+            error_tok(name_tok, "variable declared void");
+        if (ty->kind == TY_FUNC) {
+            register_func_decl(name_tok, ty);
+            continue;
+        }
+
+        Var *var = new_lvar(name_tok, ty);
+
+        if (!equal(tok, "="))
+            continue;
+
+        Node *lhs = new_var_node(var, name_tok);
+        Node *rhs = assign(&tok, tok->next);
+        Node *expr_stmt = new_unary(ND_EXPR_STMT, new_binary(ND_ASSIGN, lhs, rhs, tok), name_tok);
+        cur = cur->next = expr_stmt;
+    }
+
+    *rest = tok->next;
+    Node *node = new_node(ND_BLOCK, start);
+    node->body = head.next;
+    return node;
+}
+
+// compound-stmt = (declaration | stmt)* "}"
+static Node *compound_stmt(Token **rest, Token *tok) {
+    Token *start = tok;
+    Node head;
+    head.next = NULL;
+    Node *cur = &head;
+
+    enter_scope();
+    while (!equal(tok, "}")) {
+        if (tok->kind == TK_EOF)
+            error_tok(tok, "unexpected end of file before '}'");
+        if (is_typename(tok))
+            cur = cur->next = declaration(&tok, tok);
+        else
+            cur = cur->next = stmt(&tok, tok);
+        add_type(cur);
+    }
+    leave_scope();
+
+    *rest = tok->next;
+    Node *node = new_node(ND_BLOCK, start);
+    node->body = head.next;
+    return node;
+}
+
+// stmt = "return" expr? ";"
+//      | "if" "(" expr ")" stmt ("else" stmt)?
+//      | "while" "(" expr ")" stmt
+//      | "for" "(" (declaration | expr? ";") expr? ";" expr? ")" stmt
+//      | "{" compound-stmt
+//      | ";"
+//      | expr ";"
+static Node *stmt(Token **rest, Token *tok) {
+    enter_depth(tok);
+    Node *res = NULL;
+
+    if (equal(tok, "return")) {
+        Node *node = new_node(ND_RETURN, tok);
+        if (consume(&tok, tok->next, ";")) {
+            *rest = tok;
+            res = node;
+            goto done;
+        }
+        node->lhs = expr(&tok, tok);
+        *rest = skip(tok, ";");
+        res = node;
+        goto done;
+    }
+
+    if (equal(tok, "if")) {
+        Node *node = new_node(ND_IF, tok);
+        tok = skip(tok->next, "(");
+        node->cond = expr(&tok, tok);
+        tok = skip(tok, ")");
+        node->then = stmt(&tok, tok);
+        if (equal(tok, "else"))
+            node->els = stmt(&tok, tok->next);
+        *rest = tok;
+        res = node;
+        goto done;
+    }
+
+    if (equal(tok, "while")) {
+        Node *node = new_node(ND_WHILE, tok);
+        tok = skip(tok->next, "(");
+        node->cond = expr(&tok, tok);
+        tok = skip(tok, ")");
+        node->then = stmt(&tok, tok);
+        *rest = tok;
+        res = node;
+        goto done;
+    }
+
+    if (equal(tok, "for")) {
+        Node *node = new_node(ND_FOR, tok);
+        tok = skip(tok->next, "(");
+
+        enter_scope();
+        if (is_typename(tok)) {
+            node->init = declaration(&tok, tok);
+        } else if (!consume(&tok, tok, ";")) {
+            node->init = expr(&tok, tok);
+            tok = skip(tok, ";");
+        }
+
+        if (!consume(&tok, tok, ";")) {
+            node->cond = expr(&tok, tok);
+            tok = skip(tok, ";");
+        }
+
+        if (!consume(&tok, tok, ")")) {
+            node->inc = expr(&tok, tok);
+            tok = skip(tok, ")");
+        }
+
+        node->then = stmt(&tok, tok);
+        leave_scope();
+        *rest = tok;
+        res = node;
+        goto done;
+    }
+
+    if (equal(tok, "{")) {
+        res = compound_stmt(rest, tok->next);
+        goto done;
+    }
+
+    if (equal(tok, ";")) {
+        *rest = tok->next;
+        res = new_node(ND_BLOCK, tok);
+        goto done;
+    }
+
+    Node *expr_node = expr(&tok, tok);
+    *rest = skip(tok, ";");
+    res = new_unary(ND_EXPR_STMT, expr_node, expr_node->tok);
+
+done:
+    leave_depth();
+    return res;
+}
+
+// expr = assign
+static Node *expr(Token **rest, Token *tok) {
+    enter_depth(tok);
+    Node *node = assign(rest, tok);
+    leave_depth();
+    return node;
+}
+
+// assign = equality ("=" assign)?
+static Node *assign(Token **rest, Token *tok) {
+    enter_depth(tok);
+    Node *node = equality(&tok, tok);
+    if (equal(tok, "="))
+        node = new_binary(ND_ASSIGN, node, assign(&tok, tok->next), tok);
+    leave_depth();
+    *rest = tok;
+    return node;
+}
+
+// equality = relational ("==" relational | "!=" relational)*
+static Node *equality(Token **rest, Token *tok) {
+    Node *node = relational(&tok, tok);
+
+    for (;;) {
+        Token *op = tok;
+        if (equal(tok, "==")) {
+            node = new_binary(ND_EQ, node, relational(&tok, tok->next), op);
+            continue;
+        }
+        if (equal(tok, "!=")) {
+            node = new_binary(ND_NE, node, relational(&tok, tok->next), op);
+            continue;
+        }
+        *rest = tok;
+        return node;
+    }
+}
+
+// relational = add ("<" add | "<=" add | ">" add | ">=" add)*
+static Node *relational(Token **rest, Token *tok) {
+    Node *node = add(&tok, tok);
+
+    for (;;) {
+        Token *op = tok;
+        if (equal(tok, "<=")) {
+            node = new_binary(ND_LE, node, add(&tok, tok->next), op);
+            continue;
+        }
+        if (equal(tok, "<")) {
+            node = new_binary(ND_LT, node, add(&tok, tok->next), op);
+            continue;
+        }
+        if (equal(tok, ">=")) {
+            node = new_binary(ND_LE, add(&tok, tok->next), node, op);
+            continue;
+        }
+        if (equal(tok, ">")) {
+            node = new_binary(ND_LT, add(&tok, tok->next), node, op);
+            continue;
+        }
+        *rest = tok;
+        return node;
+    }
+}
+
+// add = mul ("+" mul | "-" mul)*
+static Node *add(Token **rest, Token *tok) {
+    Node *node = mul(&tok, tok);
+
+    for (;;) {
+        Token *op = tok;
+        if (equal(tok, "+")) {
+            node = new_add(node, mul(&tok, tok->next), op);
+            continue;
+        }
+        if (equal(tok, "-")) {
+            node = new_sub(node, mul(&tok, tok->next), op);
+            continue;
+        }
+        *rest = tok;
+        return node;
+    }
+}
+
+// mul = unary ("*" unary | "/" unary)*
+static Node *mul(Token **rest, Token *tok) {
+    Node *node = unary(&tok, tok);
+
+    for (;;) {
+        Token *op = tok;
+        if (equal(tok, "*")) {
+            node = new_binary(ND_MUL, node, unary(&tok, tok->next), op);
+            continue;
+        }
+        if (equal(tok, "/")) {
+            node = new_binary(ND_DIV, node, unary(&tok, tok->next), op);
+            continue;
+        }
+        *rest = tok;
+        return node;
+    }
+}
+
+// unary = ("+" | "-" | "&" | "*" | "sizeof") unary | postfix
+static Node *unary(Token **rest, Token *tok) {
+    enter_depth(tok);
+    Node *res = NULL;
+
+    if (equal(tok, "+")) {
+        res = unary(rest, tok->next);
+        goto done;
+    }
+    if (equal(tok, "-")) {
+        res = new_unary(ND_NEG, unary(rest, tok->next), tok);
+        goto done;
+    }
+    if (equal(tok, "&")) {
+        res = new_unary(ND_ADDR, unary(rest, tok->next), tok);
+        goto done;
+    }
+    if (equal(tok, "*")) {
+        res = new_unary(ND_DEREF, unary(rest, tok->next), tok);
+        goto done;
+    }
+    if (equal(tok, "sizeof")) {
+        Node *node = unary(rest, tok->next);
+        add_type(node);
+        res = new_num(node->ty->size, tok);
+        goto done;
+    }
+
+    res = postfix(rest, tok);
+
+done:
+    leave_depth();
+    return res;
+}
+
+// postfix = primary ("[" expr "]")*
+static Node *postfix(Token **rest, Token *tok) {
+    Node *node = primary(&tok, tok);
+
+    while (equal(tok, "[")) {
+        Token *bracket = tok;
+        Node *idx = expr(&tok, tok->next);
+        tok = skip(tok, "]");
+        node = new_unary(ND_DEREF, new_add(node, idx, bracket), bracket);
+    }
+
+    *rest = tok;
+    return node;
+}
+
+// funcall = ident "(" (assign ("," assign)*)? ")"
+static Node *funcall(Token **rest, Token *tok) {
+    Token *name_tok = tok;
+    char *name = strndup_len(tok->loc, tok->len);
+    Function *fn = find_func(name);
+
+    tok = tok->next->next; // skip ident and '('
+
+    Node *node = new_node(ND_FUNCALL, name_tok);
+    node->funcname = name;
+    node->func_ty = fn ? fn->ty : NULL;
+
+    int nargs = 0;
+    while (!equal(tok, ")")) {
+        if (nargs > 0)
+            tok = skip(tok, ",");
+        if (nargs >= 6)
+            error_tok(tok, "too many arguments to function call (max 6)");
+        node->args[nargs++] = assign(&tok, tok);
+    }
+    node->nargs = nargs;
+    *rest = tok->next;
+    return node;
+}
+
+// primary = "(" expr ")" | funcall | ident | num
+static Node *primary(Token **rest, Token *tok) {
+    if (equal(tok, "(")) {
+        Node *node = expr(&tok, tok->next);
+        *rest = skip(tok, ")");
+        return node;
+    }
+
+    if (tok->kind == TK_IDENT) {
+        if (equal(tok->next, "("))
+            return funcall(rest, tok);
+
+        Var *var = find_var(tok);
+        if (!var)
+            error_tok(tok, "undefined variable");
+        *rest = tok->next;
+        return new_var_node(var, tok);
+    }
+
+    if (tok->kind == TK_NUM) {
+        Node *node = new_num(tok->val, tok);
+        *rest = tok->next;
+        return node;
+    }
+
+    error_tok(tok, "expected an expression");
+    return NULL;
+}
+
+// Allocates local variables for each parameter in exact declaration order
+static void create_param_lvars(Function *fn, Type *param_ty) {
+    int i = 0;
+    for (Type *ty = param_ty; ty; ty = ty->next) {
+        if (!ty->name)
+            error("omitted parameter name in function definition");
+        if (i >= 6)
+            error_tok(ty->name, "too many function parameters (max 6)");
+        fn->params[i++] = new_lvar(ty->name, ty);
+    }
+    fn->nparams = i;
+}
+
+// Assigns negative %rbp stack offsets to all locals and parameters in fn
+static void assign_lvar_offsets(Function *fn) {
+    long offset = 0;
+    for (Var *v = fn->locals; v; v = v->next) {
+        if (offset > INT_MAX - v->ty->size)
+            error("stack frame size overflow in function %s", fn->name);
+        offset += v->ty->size;
+        v->offset = -(int)offset;
+    }
+    fn->stack_size = align_to((int)offset, 16);
+}
+
+// compound-body = (declaration | stmt)* "}"
+static Node *compound_body(Token **rest, Token *tok, Token *start) {
+    Node head;
+    head.next = NULL;
+    Node *cur = &head;
+
+    while (!equal(tok, "}")) {
+        if (tok->kind == TK_EOF)
+            error_tok(tok, "unexpected end of file before '}'");
+        if (is_typename(tok))
+            cur = cur->next = declaration(&tok, tok);
+        else
+            cur = cur->next = stmt(&tok, tok);
+        add_type(cur);
+    }
+
+    *rest = tok->next;
+    Node *node = new_node(ND_BLOCK, start);
+    node->body = head.next;
+    return node;
+}
+
+// function = declspec declarator (";" | "{" compound-body)
+static Function *parse_function(Token **rest, Token *tok) {
+    Type *basety = declspec(&tok, tok);
+    Token *name_tok = NULL;
+    Type *ty = declarator(&tok, tok, basety, &name_tok, false);
+    if (ty->kind != TY_FUNC)
+        error_tok(name_tok, "expected function declaration or definition");
+
+    char *name = strndup_len(name_tok->loc, name_tok->len);
+    Function *existing = find_func(name);
+    bool is_def = !consume(&tok, tok, ";");
+
+    if (existing && is_def && existing->is_definition)
+        error_tok(name_tok, "redefinition of function '%s'", name);
+
+    Function *fn;
+    if (existing) {
+        fn = existing;
+        fn->ty = ty;
+    } else {
+        fn = xcalloc(1, sizeof(Function));
+        fn->name = name;
+        fn->ty = ty;
+        fn->next = functions;
+        functions = fn;
+    }
+
+    if (!is_def) {
+        *rest = tok;
+        return fn;
+    }
+
+    // Verify all parameters have names before entering scope
+    for (Type *p = ty->params; p; p = p->next) {
+        if (!p->name)
+            error_tok(tok, "omitted parameter name in function definition");
+    }
+
+    fn->is_definition = true;
+    locals = NULL;
+    locals_tail = &locals;
+
+    enter_scope();
+    create_param_lvars(fn, ty->params);
+
+    Token *lbrace = tok;
+    tok = skip(tok, "{");
+    fn->body = compound_body(rest, tok, lbrace);
+    leave_scope();
+
+    fn->locals = locals;
+    add_type(fn->body);
+    assign_lvar_offsets(fn);
+    return fn;
+}
+
+// program = function*
+Function *parse(Token *tok) {
+    functions = NULL;
+    parse_depth = 0;
+
+    Function head;
+    head.next = NULL;
+    Function *cur = &head;
+
+    while (tok->kind != TK_EOF) {
+        Function *fn = parse_function(&tok, tok);
+        // Append newly created Function objects in source order without duplicating prototypes
+        if (fn->is_definition) {
+            Function *copy = xcalloc(1, sizeof(Function));
+            *copy = *fn;
+            copy->next = NULL;
+            cur = cur->next = copy;
+        }
+    }
+
+    return head.next;
+}

@@ -295,3 +295,31 @@ Step 13 introduces explicit `int` declarations, pointer and array types (`TY_INT
 
 
 
+
+---
+
+## 13. Modularization, Function Definitions, Lexical Scoping, and Security Hardening
+
+Step 14 transitions `mibicc` from an expression-snippet compiler with an implicit `main()` into a modular, multi-function C99 compiler with lexical block scoping, `.c` file input, C comments, and compiler-safety fixes.
+
+### Modularizing `src/` With a Shared Header:
+- Split the growing ~1,160-line `src/main.c` into `src/mibicc.h` plus `tokenize.c`, `parse.c`, `type.c`, `codegen.c`, and `main.c`.
+- `src/mibicc.h` acts as the shared interface contract (structs, enums, and function prototypes) so each `.c` translation unit compiles independently to `.o` before linking.
+- `Makefile` tracks `$(OBJS): src/mibicc.h` so header edits trigger clean rebuilds across all modules.
+
+### Function Definitions & Cross-ABI Parameter Homing:
+- `parse()` now parses top-level function declarations (`;`) and definitions (`{ ... }`), supporting `void` returns, pointer returns (`int *`), array-to-pointer decay in parameters (`int a[4]` -> `int *a`), recursion, and mutual recursion (by registering `Function` before parsing its body).
+- On **Linux (System V AMD64)**, callee prologues store incoming registers `%rdi`, `%rsi`, `%rdx`, `%rcx`, `%r8`, `%r9` into negative `%rbp` local slots.
+- On **Windows (Microsoft x64)**, callee prologues store the first 4 register args (`%rcx`, `%rdx`, `%r8`, `%r9`) into local slots and load the 5th and 6th stack arguments from caller-allocated stack offsets `48(%rbp)` and `56(%rbp)` (located above saved `%rbp`, return address, and the 32-byte shadow space). Verified directly against GCC `__attribute__((ms_abi))` callers.
+- Each function emits a unique epilogue label `.L.return.<name>` and defaults to returning `0` if execution reaches the closing brace.
+
+### Lexical Block Scoping & Stack Offset Order:
+- Replaced the global flat `locals` lookup and implicit `find_or_create_var()` shim with a `Scope` stack (`enter_scope()`, `leave_scope()`, `find_var_current_scope()`).
+- Nested `{ ... }` blocks and `for (int i = 0; ...)` headers now scope variables properly, resolving Section 4's `"39"` shadowing test (`int x = 3; int y = 0; { int x = 9; y = x; } return 10 * x + y;`).
+- Local variable appending uses a tail pointer (`locals_tail`) so variables retain exact declaration order on the stack.
+
+### Security & Robustness Hardening:
+- **Safe `ctype.h` calls**: Cast `*p` to `(unsigned char)` before calling `isspace()` and `isdigit()`, preventing signed-char Undefined Behavior on non-ASCII bytes.
+- **Integer overflow & literal range checks**: Added `errno == ERANGE` validation on `strtol`, trailing suffix checks (`123abc`), `INT_MAX` bounds checks in `array_of()` and `assign_lvar_offsets()`, and safe two's complement constant folding that skips `/ 0`.
+- **Deep recursion guard**: Bounded parser and `add_type` nesting depth so deeply nested inputs (`((((...`) fail cleanly instead of overflowing the host stack.
+- **Stricter type checks**: Rejected invalid pointer dereferences (`*42;`), `void` variable declarations, and `void` value assignments; deduplicated `gen_expr` loads into `load()`/`store()` helpers; updated CI workflow with `permissions: contents: read` and SHA-pinned `actions/checkout`.

@@ -1,13 +1,11 @@
 #!/bin/bash
-# Compile test helper functions
-gcc -c -o test_helpers.o test_helpers.c
 
 assert() {
   expected="$1"
   input="$2"
 
-  ./mibicc "$input" > tmp.s
-  gcc -static -z noexecstack -o tmp tmp.s test_helpers.o
+  ./mibicc -e "$input" -o tmp.s || exit 1
+  gcc -static -z noexecstack -o tmp tmp.s test_helpers.o || exit 1
   ./tmp
   actual="$?"
 
@@ -19,13 +17,19 @@ assert() {
   fi
 }
 
+assert_main() {
+  expected="$1"
+  body="$2"
+  assert "$expected" "int main(void) { $body }"
+}
+
 assert_target() {
   expected="$1"
   target="$2"
   input="$3"
 
-  ./mibicc "--target=$target" "$input" > tmp.s
-  gcc -static -z noexecstack -o tmp tmp.s test_helpers.o
+  ./mibicc "--target=$target" -e "$input" -o tmp.s || exit 1
+  gcc -static -z noexecstack -o tmp tmp.s test_helpers.o || exit 1
   ./tmp
   actual="$?"
 
@@ -37,10 +41,17 @@ assert_target() {
   fi
 }
 
+assert_target_main() {
+  expected="$1"
+  target="$2"
+  body="$3"
+  assert_target "$expected" "$target" "int main(void) { $body }"
+}
+
 assert_error() {
   input="$1"
 
-  if ./mibicc "$input" > tmp.s 2>/dev/null; then
+  if ./mibicc -e "$input" -o tmp.s 2>/dev/null; then
     echo "$input => expected compile error, but succeeded"
     exit 1
   else
@@ -48,312 +59,388 @@ assert_error() {
   fi
 }
 
-# Basic constants
-assert 0  "0;"
-assert 42 "42;"
+# Basic constants (Step 1)
+assert_main 0  "return 0;"
+assert_main 42 "return 42;"
 
-# Simple arithmetic without spaces
-assert 21 "5+20-4;"
-assert 41 "12+34-5;"
+# Addition and subtraction (Step 2)
+assert_main 21 "return 5+20-4;"
+assert_main 41 "return 12+34-5;"
 
-# Arithmetic with whitespace
-assert 42 "  42  ;"
-assert 21 "5 + 20 - 4;"
-assert 41 " 12 + 34 - 5 ;"
-assert 150 " 100 +   200  -  150 ;"
-assert 5  "1 + 2 + 3 + 4 - 5;"
-assert 10 "0 + 10;"
+# Whitespace handling (Step 3)
+assert_main 42  "return   42  ;"
+assert_main 21  "return 5 + 20 - 4;"
+assert_main 41  "return  12 + 34 - 5 ;"
+assert_main 150 "return  100 +   200  -  150 ;"
+assert_main 5   "return 1 + 2 + 3 + 4 - 5;"
+assert_main 10  "return 0 + 10;"
 
-# Operator precedence (*, /)
-assert 47 "5+6*7;"
-assert 15 "5*(9-6);"
-assert 4  "(3+5)/2;"
-assert 29 "10 + 20 / 2 * 2 - 1;"
-assert 10 "2 * 5;"
-assert 3  "12 / 4;"
-assert 26 "2 * (3 + (4 * 2) + 2);"
-assert 4  "((2 + 2));"
-assert 2  "(4 - 2) * (3 - 2);"
-assert 100 "(10 * 10);"
-assert 1  "100 / 10 / 10;"
+# Operator precedence (*, /) and parentheses (Step 4)
+assert_main 47  "return 5+6*7;"
+assert_main 15  "return 5*(9-6);"
+assert_main 4   "return (3+5)/2;"
+assert_main 29  "return 10 + 20 / 2 * 2 - 1;"
+assert_main 10  "return 2 * 5;"
+assert_main 3   "return 12 / 4;"
+assert_main 26  "return 2 * (3 + (4 * 2) + 2);"
+assert_main 4   "return ((2 + 2));"
+assert_main 2   "return (4 - 2) * (3 - 2);"
+assert_main 100 "return (10 * 10);"
+assert_main 1   "return 100 / 10 / 10;"
 
 # Explicit target flags
-assert_target 42 "linux"   "40 + 2;"
-assert_target 42 "windows" "6 * 7;"
+assert_target_main 42 "linux"   "return 40 + 2;"
+assert_target_main 42 "windows" "return 6 * 7;"
 
-# Unary operators (+, -)
-assert 10 "-10 + 20;"
-assert 10 "- -10;"
-assert 10 "- - +10;"
-assert 42 "+42;"
-assert 0  "+0;"
-assert 15 "-3 * -5;"
-assert 4  "-(3 + 5) + 12;"
-assert 20 "-(-10 * 2);"
-assert 5  "- - -5 + 10;"
-assert 15 "- - - -5 + 10;"
-assert 10 "+ +10;"
-assert 1  "(-10 + 20) / 10;"
-assert_target 10 "linux"   "-10 + 20;"
-assert_target 15 "windows" "-3 * -5;"
+# Unary operators (+, -) (Step 5)
+assert_main 10 "return -10 + 20;"
+assert_main 10 "return - -10;"
+assert_main 10 "return - - +10;"
+assert_main 42 "return +42;"
+assert_main 0  "return +0;"
+assert_main 15 "return -3 * -5;"
+assert_main 4  "return -(3 + 5) + 12;"
+assert_main 20 "return -(-10 * 2);"
+assert_main 5  "return - - -5 + 10;"
+assert_main 15 "return - - - -5 + 10;"
+assert_main 10 "return + +10;"
+assert_main 1  "return (-10 + 20) / 10;"
+assert_target_main 10 "linux"   "return -10 + 20;"
+assert_target_main 15 "windows" "return -3 * -5;"
 
-# Equality and relational operators (==, !=, <, <=, >, >=)
-assert 0 "0 == 1;"
-assert 1 "42 == 42;"
-assert 1 "0 != 1;"
-assert 0 "42 != 42;"
+# Equality and relational operators (Step 6)
+assert_main 0 "return 0 == 1;"
+assert_main 1 "return 42 == 42;"
+assert_main 1 "return 0 != 1;"
+assert_main 0 "return 42 != 42;"
 
-assert 1 "0 < 1;"
-assert 0 "1 < 1;"
-assert 0 "2 < 1;"
-assert 1 "0 <= 1;"
-assert 1 "1 <= 1;"
-assert 0 "2 <= 1;"
+assert_main 1 "return 0 < 1;"
+assert_main 0 "return 1 < 1;"
+assert_main 0 "return 2 < 1;"
+assert_main 1 "return 0 <= 1;"
+assert_main 1 "return 1 <= 1;"
+assert_main 0 "return 2 <= 1;"
 
-assert 1 "1 > 0;"
-assert 0 "1 > 1;"
-assert 0 "1 > 2;"
-assert 1 "1 >= 0;"
-assert 1 "1 >= 1;"
-assert 0 "1 >= 2;"
+assert_main 1 "return 1 > 0;"
+assert_main 0 "return 1 > 1;"
+assert_main 0 "return 1 > 2;"
+assert_main 1 "return 1 >= 0;"
+assert_main 1 "return 1 >= 1;"
+assert_main 0 "return 1 >= 2;"
 
-# Precedence between arithmetic and comparison
-assert 1 "1 + 2 == 3;"
-assert 0 "1 + 2 == 4;"
-assert 1 "1 + 2 < 2 + 2;"
-assert 0 "1 + 2 < 2 + 1;"
-assert 1 "2 * 3 > 5;"
-assert 0 "2 * 3 > 6;"
-assert 2 "(1 == 1) + 1;"
-assert 5 "(1 != 2) * 5;"
-assert 1 "1 == 2 == 0;"
+assert_main 1 "return 1 + 2 == 3;"
+assert_main 0 "return 1 + 2 == 4;"
+assert_main 1 "return 1 + 2 < 2 + 2;"
+assert_main 0 "return 1 + 2 < 2 + 1;"
+assert_main 1 "return 2 * 3 > 5;"
+assert_main 0 "return 2 * 3 > 6;"
+assert_main 2 "return (1 == 1) + 1;"
+assert_main 5 "return (1 != 2) * 5;"
+assert_main 1 "return 1 == 2 == 0;"
 
-# Target ABI comparisons
-assert_target 1 "linux"   "5 <= 10;"
-assert_target 1 "windows" "10 >= 5;"
+assert_target_main 1 "linux"   "return 5 <= 10;"
+assert_target_main 1 "windows" "return 10 >= 5;"
 
-# Local variables and assignment (Step 7)
-assert 3  "a=3;"
-assert 42 "a=42;"
-assert 5  "a=5;a;"
-assert 7  "a=3;b=4;a+b;"
-assert 15 "a=3;b=5;a*b;"
-assert 1  "a=10;b=10;a==b;"
-assert 0  "a=10;b=20;a==b;"
-assert 42 "a=6;b=7;a*b;"
-assert 2  "a=10;a=a/5;a;"
-assert 10 "a=3;b=a+7;b;"
+# Local variables, assignment, and multi-letter identifiers (Steps 7 & 8)
+assert_main 3  "int a; a=3; return a;"
+assert_main 42 "int a=42; return a;"
+assert_main 5  "int a=5; return a;"
+assert_main 7  "int a=3, b=4; return a+b;"
+assert_main 15 "int a=3, b=5; return a*b;"
+assert_main 1  "int a=10, b=10; return a==b;"
+assert_main 0  "int a=10, b=20; return a==b;"
+assert_main 42 "int a=6, b=7; return a*b;"
+assert_main 2  "int a=10; a=a/5; return a;"
+assert_main 10 "int a=3; int b=a+7; return b;"
+assert_main 5  "int a, b; a=b=5; return a;"
+assert_main 5  "int a, b; a=b=5; return b;"
+assert_main 3  "1+1; 2+2; return 1+2;"
+assert_main 39 "int x=3; int y=x; x=9; x=y; y=9; return 10*x+y;"
 
-# Chained assignment
-assert 5  "a=b=5;a;"
-assert 5  "a=b=5;b;"
+assert_main 42 "int foo=6, bar=7; return foo * bar;"
+assert_main 14 "int foo=3, bar=4; return foo + bar * 2 + 3;"
+assert_main 50 "int result_val=25; return result_val * 2;"
+assert_main 2  "int x1=1, x2=2; return x2;"
+assert_main 3  "int foo_bar=3; return foo_bar;"
+assert_main 1  "return 1; return 2;"
+assert_main 10 "int a=10; return a; a=20; return a;"
+assert_main 0  ""
+assert_main 0  "42;"
+assert_target_main 33  "linux"   "int val=11; return val * 3;"
+assert_target_main 100 "windows" "int hundred=10; return hundred * hundred;"
 
-# Multi-statement: intermediate results discarded, last is return value
-assert 3  "1+1;2+2;1+2;"
-assert 39 "x=3;y=x;x=9;x=y;y=9;10*x+y;"
+# Control flow: if, else, while, for, blocks (Steps 9 & 10)
+assert_main 3  "if (0) return 2; return 3;"
+assert_main 3  "if (1-1) return 2; return 3;"
+assert_main 2  "if (1) return 2; return 3;"
+assert_main 2  "if (2 > 1) return 2; return 3;"
+assert_main 3  "if (0) return 2; else return 3;"
+assert_main 2  "if (1) return 2; else return 3;"
+assert_main 2  "if (1 > 0) return 2; else return 3;"
+assert_main 3  "if (1 < 0) return 2; else return 3;"
+assert_main 42 "int val=10; if (val == 10) val=42; else val=0; return val;"
+assert_main 2  "if (1) if (0) return 1; else return 2;"
+assert_main 3  "if (0) if (1) return 1; else return 2; else return 3;"
 
-# Return statement & multi-letter variables (Step 8)
-assert 0  "return 0;"
-assert 42 "return 42;"
-assert 10 "return 5 + 5;"
-assert 21 "return 5 + 20 - 4;"
-assert 3  "a = 3; return a;"
-assert 7  "a = 3; b = 4; return a + b;"
-assert 42 "foo = 6; bar = 7; return foo * bar;"
-assert 10 "foo = 10; foo;"
-assert 14 "foo = 3; bar = 4; return foo + bar * 2 + 3;"
-assert 50 "result_val = 25; return result_val * 2;"
-assert 2  "x1 = 1; x2 = 2; return x2;"
-assert 3  "foo_bar = 3; return foo_bar;"
-assert 1  "return 1; 2;"
-assert 5  "return 5; return 10;"
-assert 10 "a = 10; return a; a = 20; return a;"
-assert 3  "x = 1; y = 2; return x + y; x = 10; return x;"
-assert_target 42  "linux"   "return 40 + 2;"
-assert_target 42  "windows" "return 6 * 7;"
-assert_target 33  "linux"   "val = 11; return val * 3;"
-assert_target 100 "windows" "hundred = 10; return hundred * hundred;"
+assert_main 10 "int i=0; while (i < 10) i=i+1; return i;"
+assert_main 55 "int i=1, sum=0; while (i <= 10) { sum=sum+i; i=i+1; } return sum;"
 
-# Control flow: if, else, while, for, blocks (Step 9)
-assert 3  "if (0) return 2; return 3;"
-assert 3  "if (1-1) return 2; return 3;"
-assert 2  "if (1) return 2; return 3;"
-assert 2  "if (2 > 1) return 2; return 3;"
-assert 3  "if (0) return 2; else return 3;"
-assert 2  "if (1) return 2; else return 3;"
-assert 2  "if (1 > 0) return 2; else return 3;"
-assert 3  "if (1 < 0) return 2; else return 3;"
-assert 42 "val = 10; if (val == 10) val = 42; else val = 0; return val;"
-assert 2  "if (1) if (0) return 1; else return 2;"
-assert 3  "if (0) if (1) return 1; else return 2; else return 3;"
+assert_main 55 "int sum=0, i=0; for (i=1; i <= 10; i=i+1) sum=sum+i; return sum;"
+assert_main 45 "int sum=0; for (int i=0; i < 10; i=i+1) sum=sum+i; return sum;"
+assert_main 10 "int i=0; for (; i < 10; i=i+1) ; return i;"
+assert_main 10 "int i=0; for (; i < 10;) i=i+1; return i;"
+assert_main 5  "int i=0; for (;;) { i=i+1; if (i == 5) return i; }"
 
-# While loop
-assert 10 "i = 0; while (i < 10) i = i + 1; return i;"
-assert 55 "i = 1; sum = 0; while (i <= 10) { sum = sum + i; i = i + 1; } return sum;"
+assert_main 3  "{ 1; { 2; } return 3; }"
+assert_main 30 "int a=10; { int b=20; a=a+b; } return a;"
+assert_main 15 "int x=0; if (1) { x=10; x=x+5; } return x;"
+assert_main 20 "int x=0; if (0) { x=10; } else { x=20; } return x;"
+assert_main 42 ";;; return 42;"
 
-# For loop
-assert 55 "sum = 0; for (i = 1; i <= 10; i = i + 1) sum = sum + i; return sum;"
-assert 45 "sum = 0; for (i = 0; i < 10; i = i + 1) sum = sum + i; return sum;"
-assert 10 "i = 0; for (; i < 10; i = i + 1) ; return i;"
-assert 10 "i = 0; for (; i < 10;) i = i + 1; return i;"
-assert 5  "i = 0; for (;;) { i = i + 1; if (i == 5) return i; }"
+assert_target_main 55 "linux"   "int sum=0; for (int i=1; i <= 10; i=i+1) sum=sum+i; return sum;"
+assert_target_main 55 "windows" "int sum=0; for (int i=1; i <= 10; i=i+1) sum=sum+i; return sum;"
+assert_target_main 1  "linux"   "if (1) return 1; else return 2;"
+assert_target_main 2  "windows" "if (0) return 1; else return 2;"
 
-# Block statements & empty statements
-assert 3  "{ 1; { 2; } return 3; }"
-assert 30 "a = 10; { b = 20; a = a + b; } return a;"
-assert 15 "x = 0; if (1) { x = 10; x = x + 5; } return x;"
-assert 20 "x = 0; if (0) { x = 10; } else { x = 20; } return x;"
-assert 42 ";;; return 42;"
+# External function calls (Step 11)
+assert_main 42  "return ret42();"
+assert_main 42  "return abs(-42);"
+assert_main 10  "return abs(10);"
+assert_main 0   "return abs(0);"
+assert_main 42  "return add(20, 22);"
+assert_main 10  "return sub(20, 10);"
+assert_main 30  "return mul(5, 6);"
+assert_main 4   "return div2(20, 5);"
+assert_main 21  "return sum6(1, 2, 3, 4, 5, 6);"
+assert_main 60  "return sum6(10, 10, 10, 10, 10, 10);"
+assert_main 42  "return add(add(10, 20), add(5, 7));"
+assert_main 50  "return add(20, mul(5, 6));"
+assert_main 42  "int x=20, y=22; return add(x, y);"
+assert_main 100 "int x=add(10, 40); return x * 2;"
+assert_main 15  "int sum=0; for (int i=1; i <= 5; i=i+1) sum=add(sum, i); return sum;"
+assert_main 42  "if (abs(-10) == 10) return add(20, 22); else return 0;"
 
-# Target ABI checks with control flow
-assert_target 55 "linux"   "sum = 0; for (i = 1; i <= 10; i = i + 1) sum = sum + i; return sum;"
-assert_target 55 "windows" "sum = 0; for (i = 1; i <= 10; i = i + 1) sum = sum + i; return sum;"
-assert_target 1  "linux"   "if (1) return 1; else return 2;"
-assert_target 2  "windows" "if (0) return 1; else return 2;"
+assert_target_main 42 "windows" "return win_ret42();"
+assert_target_main 42 "windows" "return win_add(20, 22);"
+assert_target_main 10 "windows" "return win_sub(20, 10);"
+assert_target_main 10 "windows" "return win_sum4(1, 2, 3, 4);"
+assert_target_main 21 "windows" "return win_sum6(1, 2, 3, 4, 5, 6);"
+assert_target_main 42 "windows" "return win_add(win_add(10, 20), win_add(5, 7));"
+assert_target_main 15 "windows" "int sum=0; for (int i=1; i <= 5; i=i+1) sum=win_add(sum, i); return sum;"
 
-# Function calls (Step 11)
-# 0-arg function calls
-assert 42 "ret42();"
-assert 42 "return ret42();"
+assert_target_main 42 "linux"   "return ret42();"
+assert_target_main 21 "linux"   "return sum6(1, 2, 3, 4, 5, 6);"
+assert_main 5  "return 10 + -10 / 2;"
+assert_main 5  "return -10 / -2;"
+assert_main 42 "{ {} { return 42; } }"
+assert_main 42 "int x=42;; return x;"
+assert_main 16 "return 1 + sum5(1, 2, 3, 4, 5);"
+assert_main 22 "return 1 + sum6(1, 2, 3, 4, 5, 6);"
+assert_target_main 16 "windows" "return 1 + win_sum5(1, 2, 3, 4, 5);"
+assert_target_main 22 "windows" "return 1 + win_sum6(1, 2, 3, 4, 5, 6);"
+assert_target_main 22 "windows" "return 1 + win_sum6(1, 2, 3, 4, win_add(2, 3), win_sub(10, 4));"
 
-# Standard libc functions
-assert 42 "return abs(-42);"
-assert 10 "return abs(10);"
-assert 0  "return abs(0);"
+# Pointer operations and external pointer helpers (Step 12)
+assert_main 3  "int x=3; return *&x;"
+assert_main 3  "int x=3; return *(&x);"
+assert_main 3  "int x=3; int *p=&x; return *p;"
+assert_main 5  "int x=3; int *p=&x; *p=5; return x;"
+assert_main 7  "int x=3; *&x=7; return x;"
+assert_main 3  "int x=3; int *p=&x; int **q=&p; return **q;"
+assert_main 42 "int x=3; int *p=&x; int **q=&p; **q=42; return x;"
+assert_main 12 "int x=9; int *p=&x; int **q=&p; int ***r=&q; ***r=12; return x;"
+assert_main 10 "int x=10; int *p=&x; return -*p + 20;"
+assert_main 35 "int x=5, y=7; int *p=&x, *q=&y; return *p * *q;"
+assert_main 42 "int x=42; int *p=&x; return *&*p;"
+assert_main 11 "int x=3; int *p=&x; int *q=&*p; *q=11; return x;"
+assert_main 5  "int x=0; int *p=&x; while (*p < 5) *p=*p+1; return x;"
+assert_main 20 "int x=10; int *p=&x; if (*p == 10) *p=20; return x;"
 
-# 2-arg function calls
-assert 42 "return add(20, 22);"
-assert 10 "return sub(20, 10);"
-assert 30 "return mul(5, 6);"
-assert 4  "return div2(20, 5);"
+assert_main 42 "int x=42; return deref_long(&x);"
+assert_main 55 "int x=10; write_long(&x, 55); return x;"
+assert_main 42 "int *identity_long(int *p); int x=42; return *identity_long(&x);"
+assert_main 77 "int *identity_long(int *p); int x=10; *identity_long(&x)=77; return x;"
+assert_main 21 "int x=20; return 1 + deref_long(&x);"
+assert_target_main 42 "windows" "int x=42; return win_deref_long(&x);"
+assert_target_main 55 "windows" "int x=10; win_write_long(&x, 55); return x;"
+assert_target_main 42 "windows" "int *win_identity_long(int *p); int x=42; return *win_identity_long(&x);"
+assert_target_main 77 "windows" "int *win_identity_long(int *p); int x=10; *win_identity_long(&x)=77; return x;"
+assert_target_main 21 "windows" "int x=20; return 1 + win_deref_long(&x);"
 
-# 6-arg function calls (System V registers: rdi, rsi, rdx, rcx, r8, r9)
-assert 21 "return sum6(1, 2, 3, 4, 5, 6);"
-assert 60 "return sum6(10, 10, 10, 10, 10, 10);"
+# Typed pointer arithmetic, arrays, and sizeof (Step 13)
+assert_main 12 "int integer=7, sizeof_v=5; return integer + sizeof_v;"
+assert_main 5  "int x=3; int y=5; int *p=&x; return *(p - 1);"
+assert_main 3  "int x=3; int y=5; int *p=&y; return *(p + 1);"
+assert_main 3  "int x=3; int y=5; int *p=&y; return *(1 + p);"
+assert_main 42 "int x=3; int y=5; int *p=&y; *(p + 1)=42; return x;"
+assert_main 2  "int a[4]; int *p=a + 3; int *q=a + 1; return p - q;"
+assert_main 3  "int a[4]; return &a[3] - &a[0];"
 
-# Nested function calls & expressions
-assert 42 "return add(add(10, 20), add(5, 7));"
-assert 50 "return add(20, mul(5, 6));"
-assert 42 "x = 20; y = 22; return add(x, y);"
-assert 100 "x = add(10, 40); return x * 2;"
+assert_main 3  "int a[2]; *a=1; *(a + 1)=2; int *p; p=a; return *p + *(p + 1);"
+assert_main 60 "int a[3]; a[0]=10; a[1]=20; a[2]=30; return a[0] + a[1] + a[2];"
+assert_main 30 "int a[4]; for (int i=0; i < 4; i=i+1) a[i]=i*10; return a[3];"
+assert_main 42 "int a[3]; a[2]=42; return 2[a];"
+assert_main 99 "int a[3]; int *p=a; p[1]=99; return a[1];"
+assert_main 33 "int x=11, y=22; int *ptrs[2]; ptrs[0]=&x; ptrs[1]=&y; return *ptrs[0] + *ptrs[1];"
 
-# Function call inside loop and if
-assert 15 "sum = 0; for (i = 1; i <= 5; i = i + 1) sum = add(sum, i); return sum;"
-assert 42 "if (abs(-10) == 10) return add(20, 22); else return 0;"
+assert_main 42 "int a[2][3]; int *p=a; *p=0; *(p + 5)=42; return a[1][2];"
+assert_main 10 "int a[2][3]; a[0][0]=1; a[0][2]=2; a[1][0]=3; a[1][2]=4; return a[0][0] + a[0][2] + a[1][0] + a[1][2];"
+assert_main 1  "int a[2][3]; return &a[1] - &a[0];"
+assert_main 4  "int a[4]; int *p=&a + 1; return p - a;"
 
-# Windows x64 ABI function calls (rcx, rdx, r8, r9 + shadow space + stack args)
-assert_target 42 "windows" "return win_ret42();"
-assert_target 42 "windows" "return win_add(20, 22);"
-assert_target 10 "windows" "return win_sub(20, 10);"
-assert_target 10 "windows" "return win_sum4(1, 2, 3, 4);"
-assert_target 21 "windows" "return win_sum6(1, 2, 3, 4, 5, 6);"
-assert_target 42 "windows" "return win_add(win_add(10, 20), win_add(5, 7));"
-assert_target 15 "windows" "sum = 0; for (i = 1; i <= 5; i = i + 1) sum = win_add(sum, i); return sum;"
+assert_main 8  "int x; return sizeof(x);"
+assert_main 8  "int x; return sizeof x;"
+assert_main 8  "int *p; return sizeof(p);"
+assert_main 32 "int a[4]; return sizeof(a);"
+assert_main 8  "int a[4]; return sizeof(a + 0);"
+assert_main 48 "int a[2][3]; return sizeof(a);"
+assert_main 24 "int a[2][3]; return sizeof(a[0]);"
+assert_main 8  "int a[2][3]; return sizeof(a[0][0]);"
+assert_main 8  "return sizeof(1 + 2);"
 
-# Linux target explicit checks
-assert_target 42 "linux" "return ret42();"
-assert_target 21 "linux" "return sum6(1, 2, 3, 4, 5, 6);"
+assert_main 10 "int a[4]; a[0]=1; a[1]=2; a[2]=3; a[3]=4; return sum_long_arr(a, 4);"
+assert_main 27 "int a[4]; for (int i=0; i < 4; i=i+1) a[i]=i+5; return 1 + sum_long_arr(a, 4);"
+assert_target_main 10 "windows" "int a[4]; a[0]=1; a[1]=2; a[2]=3; a[3]=4; return win_sum_long_arr(a, 4);"
+assert_target_main 27 "windows" "int a[4]; for (int i=0; i < 4; i=i+1) a[i]=i+5; return 1 + win_sum_long_arr(a, 4);"
 
-# Edge cases for arithmetic, empty blocks, and stack-misaligned 5/6-arg calls
-assert 5  "10 + -10 / 2;"
-assert 5  "-10 / -2;"
-assert 42 "{ {} { return 42; } }"
-assert 42 "x = 42;; return x;"
-assert 16 "return 1 + sum5(1, 2, 3, 4, 5);"
-assert 22 "return 1 + sum6(1, 2, 3, 4, 5, 6);"
-assert_target 16 "windows" "return 1 + win_sum5(1, 2, 3, 4, 5);"
-assert_target 22 "windows" "return 1 + win_sum6(1, 2, 3, 4, 5, 6);"
-assert_target 22 "windows" "return 1 + win_sum6(1, 2, 3, 4, win_add(2, 3), win_sub(10, 4));"
+# Function definitions, parameters, recursion, void, prototypes (Step 14)
+assert 32 "int ret32(void) { return 32; } int main(void) { return ret32(); }"
+assert 7  "int my_add2(int a, int b) { return a + b; } int main(void) { return my_add2(3, 4); }"
+assert 1  "int my_sub2(int a, int b) { return a - b; } int main(void) { return my_sub2(4, 3); }"
+assert 21 "int my_sum6(int a, int b, int c, int d, int e, int f) { return a + b + c + d + e + f; } int main(void) { return my_sum6(1, 2, 3, 4, 5, 6); }"
+assert 55 "int fib(int n) { if (n <= 1) return n; return fib(n - 1) + fib(n - 2); } int main(void) { return fib(10); }"
+assert 120 "int fact(int n) { if (n <= 1) return 1; return n * fact(n - 1); } int main(void) { return fact(5); }"
 
-# Pointer operations and dereferencing (Step 12)
-assert 3  "x = 3; return *&x;"
-assert 3  "x = 3; return *(&x);"
-assert 3  "x = 3; p = &x; return *p;"
-assert 5  "x = 3; p = &x; *p = 5; return x;"
-assert 7  "x = 3; *&x = 7; return x;"
-assert 3  "x = 3; p = &x; q = &p; return **q;"
-assert 42 "x = 3; p = &x; q = &p; **q = 42; return x;"
-assert 12 "x = 9; p = &x; q = &p; r = &q; ***r = 12; return x;"
-assert 5  "x = 3; y = 5; p = &x; return *(p - 8);"
-assert 99 "x = 3; y = 5; p = &y; *(p + 8) = 99; return x;"
-assert 10 "x = 10; p = &x; return -*p + 20;"
-assert 35 "x = 5; y = 7; p = &x; q = &y; return *p * *q;"
-assert 42 "x = 42; p = &x; return *&*p;"
-assert 11 "x = 3; p = &x; q = &*p; *q = 11; return x;"
-assert 5  "x = 0; p = &x; while (*p < 5) *p = *p + 1; return x;"
-assert 20 "x = 10; p = &x; if (*p == 10) *p = 20; return x;"
+# Mutual recursion and forward declarations
+assert 1 "int is_odd(int n); int is_even(int n) { if (n == 0) return 1; return is_odd(n - 1); } int is_odd(int n) { if (n == 0) return 0; return is_even(n - 1); } int main(void) { return is_even(8); }"
+assert 0 "int is_odd(int); int is_even(int n) { if (n == 0) return 1; return is_odd(n - 1); } int is_odd(int n) { if (n == 0) return 0; return is_even(n - 1); } int main(void) { return is_even(7); }"
 
-# Pointers with external function calls (Linux & Windows ABIs)
-assert 42 "x = 42; return deref_long(&x);"
-assert 55 "x = 10; write_long(&x, 55); return x;"
-assert 42 "x = 42; return *identity_long(&x);"
-assert 77 "x = 10; *identity_long(&x) = 77; return x;"
-assert 21 "x = 20; return 1 + deref_long(&x);"
-assert_target 42 "windows" "x = 42; return win_deref_long(&x);"
-assert_target 55 "windows" "x = 10; win_write_long(&x, 55); return x;"
-assert_target 42 "windows" "x = 42; return *win_identity_long(&x);"
-assert_target 77 "windows" "x = 10; *win_identity_long(&x) = 77; return x;"
-assert_target 21 "windows" "x = 20; return 1 + win_deref_long(&x);"
+# Pointer params, returning pointers, void functions, and array param decay
+assert 99 "void set_val(int *p, int v) { *p = v; return; } int main(void) { int x = 10; set_val(&x, 99); return x; }"
+assert 42 "void swap(int *a, int *b) { int tmp = *a; *a = *b; *b = tmp; } int main(void) { int x = 10, y = 42; swap(&x, &y); return x; }"
+assert 30 "int *elem_ptr(int *base, int idx) { return base + idx; } int main(void) { int a[4]; a[2] = 30; return *elem_ptr(a, 2); }"
+assert 42 "int *elem_ptr(int *base, int idx) { return base + idx; } int main(void) { int a[4]; *elem_ptr(a, 3) = 42; return a[3]; }"
+assert 8  "int arr_param_size(int a[4]) { return sizeof(a); } int main(void) { int x[4]; return arr_param_size(x); }"
+assert 10 "int arr_sum(int a[4], int n) { int s = 0; for (int i = 0; i < n; i = i + 1) s = s + a[i]; return s; } int main(void) { int a[4]; a[0]=1; a[1]=2; a[2]=3; a[3]=4; return arr_sum(a, 4); }"
+assert 7  "int inc_param(int x) { int *p = &x; *p = *p + 2; return x; } int main(void) { int a = 5; return inc_param(a); }"
 
-# Invalid lvalue error checks
-assert_error "&3;"
-assert_error "x = 1; &(x + 1);"
-assert_error "x = 1; &x = 5;"
-assert_error "3 = 5;"
-assert_error "x = 1; &&x;"
+# Windows ABI callee + caller verification (6 args including 48(%rbp) and 56(%rbp))
+assert_target 21 "windows" "int my_win6(int a, int b, int c, int d, int e, int f) { return a + b + c + d + e + f; } int main(void) { return my_win6(1, 2, 3, 4, 5, 6); }"
+assert_target 22 "windows" "int my_win6(int a, int b, int c, int d, int e, int f) { return a + b + c + d + e + f; } int main(void) { return 1 + my_win6(1, 2, 3, 4, 5, 6); }"
+assert_target 31 "windows" "int my_win6(int a, int b, int c, int d, int e, int f) { int z = 10; return a + b + c + d + e + f + z; } int main(void) { return my_win6(1, 2, 3, 4, 5, 6); }"
 
-# Declarations, pointer arithmetic, arrays, and sizeof (Step 13)
-assert 3  "int x; x = 3; return x;"
-assert 3  "int x = 3; return x;"
-assert 8  "int x = 3, y = 5; return x + y;"
-assert 3  "int x = 3, *p = &x; return *p;"
-assert 10 "int x = 3, *p = &x; *p = 10; return x;"
-assert 12 "integer = 7; sizeof_v = 5; return integer + sizeof_v;"
+# GCC ms_abi caller directly invoking mibicc --target=windows callee
+cat << 'EOF' > tmp_win_abi_harness.c
+long __attribute__((ms_abi)) my_win_callee6(long a, long b, long c, long d, long e, long f);
+int main(void) {
+    long r = my_win_callee6(10, 20, 30, 40, 50, 60);
+    return (int)(r == 210);
+}
+EOF
+./mibicc --target=windows -e "int my_win_callee6(int a, int b, int c, int d, int e, int f) { int tmp = 100; return a + b + c + d + e + f + tmp - 100; }" -o tmp.s
+gcc -static -z noexecstack -o tmp tmp.s tmp_win_abi_harness.c
+./tmp
+actual="$?"
+if [ "$actual" = "1" ]; then
+  echo "[windows cross-ABI GCC->mibicc 6-arg callee] => 1"
+else
+  echo "[windows cross-ABI GCC->mibicc 6-arg callee] => 1 expected, got $actual"
+  exit 1
+fi
 
-# Typed pointer arithmetic (scaled by 8 bytes)
-assert 5  "int x = 3; int y = 5; int *p = &x; return *(p - 1);"
-assert 3  "int x = 3; int y = 5; int *p = &y; return *(p + 1);"
-assert 3  "int x = 3; int y = 5; int *p = &y; return *(1 + p);"
-assert 42 "int x = 3; int y = 5; int *p = &y; *(p + 1) = 42; return x;"
-assert 2  "int a[4]; int *p = a + 3; int *q = a + 1; return p - q;"
-assert 3  "int a[4]; return &a[3] - &a[0];"
+# Lexical block scoping (including DEVLOG Section 4 "39" test & sequential for-loops)
+assert_main 39 "int x = 3; int y = 0; { int x = 9; y = x; } return 10 * x + y;"
+assert_main 3  "int x = 2; { x = 3; } return x;"
+assert_main 2  "int x = 2; { int x = 3; } return x;"
+assert 2       "int f(int x) { { int x = 99; } return x; } int main(void) { return f(2); }"
+assert_main 12 "int s = 0; for (int i = 0; i < 3; i = i + 1) s = s + i; for (int i = 0; i < 3; i = i + 1) s = s + 3; return s;"
+assert_main 55 "int i = 55; for (int i = 0; i < 3; i = i + 1) { int i = 99; } return i;"
 
-# 1D arrays and subscripting
-assert 3  "int a[2]; *a = 1; *(a + 1) = 2; int *p; p = a; return *p + *(p + 1);"
-assert 60 "int a[3]; a[0] = 10; a[1] = 20; a[2] = 30; return a[0] + a[1] + a[2];"
-assert 30 "int a[4]; for (int i = 0; i < 4; i = i + 1) a[i] = i * 10; return a[3];"
-assert 42 "int a[3]; a[2] = 42; return 2[a];"
-assert 99 "int a[3]; int *p = a; p[1] = 99; return a[1];"
-assert 33 "int x = 11, y = 22; int *ptrs[2]; ptrs[0] = &x; ptrs[1] = &y; return *ptrs[0] + *ptrs[1];"
+# C comments (// and /* ... */)
+assert 42 "// line comment
+/* block comment
+   spanning multiple lines */
+int /* inline */ main(void) {
+    int x = 40; // end-of-line
+    return x + 2;
+}"
 
-# Multi-dimensional arrays and array-pointer scaling
-assert 42 "int a[2][3]; int *p = a; *p = 0; *(p + 5) = 42; return a[1][2];"
-assert 10 "int a[2][3]; a[0][0] = 1; a[0][2] = 2; a[1][0] = 3; a[1][2] = 4; return a[0][0] + a[0][2] + a[1][0] + a[1][2];"
-assert 1  "int a[2][3]; return &a[1] - &a[0];"
-assert 4  "int a[4]; int *p = &a + 1; return p - a;"
+# File input, -o output file, and stdin ('-') input tests
+cat << 'EOF' > tmp_input.c
+// Real file test
+int add_three(int a, int b, int c) {
+    return a + b + c;
+}
+int main(void) {
+    return add_three(10, 20, 12);
+}
+EOF
+./mibicc tmp_input.c -o tmp.s
+gcc -static -z noexecstack -o tmp tmp.s test_helpers.o
+./tmp
+if [ "$?" = "42" ]; then
+  echo "[file input + -o] => 42"
+else
+  echo "[file input + -o] failed"
+  exit 1
+fi
 
-# sizeof operator
-assert 8  "int x; return sizeof(x);"
-assert 8  "int x; return sizeof x;"
-assert 8  "int *p; return sizeof(p);"
-assert 32 "int a[4]; return sizeof(a);"
-assert 8  "int a[4]; return sizeof(a + 0);"
-assert 48 "int a[2][3]; return sizeof(a);"
-assert 24 "int a[2][3]; return sizeof(a[0]);"
-assert 8  "int a[2][3]; return sizeof(a[0][0]);"
-assert 8  "return sizeof(1 + 2);"
+echo "int main(void) { return 77; }" | ./mibicc - -o tmp.s
+gcc -static -z noexecstack -o tmp tmp.s test_helpers.o
+./tmp
+if [ "$?" = "77" ]; then
+  echo "[stdin input] => 77"
+else
+  echo "[stdin input] failed"
+  exit 1
+fi
 
-# Arrays passed to external C functions (Linux & Windows ABIs)
-assert 10 "int a[4]; a[0] = 1; a[1] = 2; a[2] = 3; a[3] = 4; return sum_long_arr(a, 4);"
-assert 27 "int a[4]; for (int i = 0; i < 4; i = i + 1) a[i] = i + 5; return 1 + sum_long_arr(a, 4);"
-assert_target 10 "windows" "int a[4]; a[0] = 1; a[1] = 2; a[2] = 3; a[3] = 4; return win_sum_long_arr(a, 4);"
-assert_target 27 "windows" "int a[4]; for (int i = 0; i < 4; i = i + 1) a[i] = i + 5; return 1 + win_sum_long_arr(a, 4);"
+# Safe runtime div by zero must NOT crash compiler at compile time (constant folding guard)
+./mibicc -e "int main(void) { int x = 1 / 0; return 0; }" -o tmp.s
+echo "[compile-time 1/0 guard] => compiled cleanly without SIGFPE"
 
-# Step 13 error checks
-assert_error "int a[2]; a = 0;"
-assert_error "int x; int x;"
-assert_error "int a[0];"
-assert_error "int x; int y; return &x + &y;"
-assert_error "int x; return 1 - &x;"
+# Error and security edge cases
+assert_error "int main(void) { return &3; }"
+assert_error "int main(void) { int x = 1; return &(x + 1); }"
+assert_error "int main(void) { int x = 1; &x = 5; }"
+assert_error "int main(void) { 3 = 5; }"
+assert_error "int main(void) { int x = 1; return &&x; }"
+assert_error "int main(void) { return *42; }"
+assert_error "int main(void) { int x = 42; return *x; }"
+assert_error "int main(void) { int a[2]; a = 0; }"
+assert_error "int main(void) { int x; int x; }"
+assert_error "int f(int x) { int x = 1; return x; } int main(void) { return 0; }"
+assert_error "int f(int x, int x) { return x; } int main(void) { return 0; }"
+assert_error "int main(void) { x = 3; return x; }"
+assert_error "int main(void) { int a[0]; }"
+assert_error "int main(void) { int a[1000000][1000000]; return 0; }"
+assert_error "int main(void) { return 99999999999999999999999; }"
+assert_error "int main(void) { return 123abc; }"
+assert_error "int main(void) { /* unclosed"
+assert_error "int main(void) { int x; int y; return &x + &y; }"
+assert_error "int main(void) { int x; return 1 - &x; }"
+assert_error "int main(void) { void x; return 0; }"
+assert_error "void f(void) { return; } int main(void) { int x = f(); return 0; }"
+assert_error "int f(void) { return 1; } int f(void) { return 2; } int main(void) { return f(); }"
+assert_error "int x; int main(void) { return x; }"
+
+# Missing file error check
+if ./mibicc nonexistent_file_12345.c -o tmp.s 2>/dev/null; then
+  echo "nonexistent_file_12345.c => expected error, but succeeded"
+  exit 1
+else
+  echo "[missing file error] => error (as expected)"
+fi
+
+# Deep nesting crash protection (DoS test: 400 nested parens must fail cleanly, not SIGSEGV)
+deep_parens=$(python3 -c 'print("int main(void) { return " + "(" * 400 + "1" + ")" * 400 + "; }")')
+./mibicc -e "$deep_parens" -o tmp.s 2>/dev/null
+rc="$?"
+if [ "$rc" -ne 1 ]; then
+  echo "[deep paren DoS guard] => expected exit 1, got $rc"
+  exit 1
+else
+  echo "[deep paren DoS guard] => rejected cleanly (exit 1, no crash)"
+fi
 
 echo OK

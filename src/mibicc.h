@@ -1,0 +1,164 @@
+#ifndef MIBICC_H
+#define MIBICC_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdio.h>
+
+// Target operating system ABI
+typedef enum {
+    TARGET_LINUX,   // System V AMD64 ABI (Linux, BSD, macOS)
+    TARGET_WINDOWS, // Microsoft x64 ABI (Windows)
+} TargetOS;
+
+// Token kinds
+typedef enum {
+    TK_RESERVED, // Keywords or punctuators (+, -, *, /, (, ), etc.)
+    TK_IDENT,    // Identifiers
+    TK_NUM,      // Integer literals
+    TK_EOF,      // End-of-file marker
+} TokenKind;
+
+typedef struct Token Token;
+struct Token {
+    TokenKind kind;
+    Token *next;
+    long val;  // Literal value when kind == TK_NUM
+    char *loc; // Slice pointer into current_input
+    int len;   // Slice length in bytes
+};
+
+// Type system
+typedef enum {
+    TY_VOID,
+    TY_INT,
+    TY_PTR,
+    TY_ARRAY,
+    TY_FUNC,
+} TypeKind;
+
+typedef struct Type Type;
+struct Type {
+    TypeKind kind;
+    int size;      // sizeof() value in bytes
+    Type *base;    // Pointed-to / element type
+
+    // Array
+    int array_len;
+
+    // Function
+    Type *return_ty;
+    Type *params;
+    Type *next;    // Next parameter type in list
+    Token *name;   // Parameter identifier token (optional in prototypes)
+};
+
+// Variables and parameters
+typedef struct Var Var;
+struct Var {
+    Var *next;
+    char *name;
+    int len;
+    Type *ty;
+    int offset; // Offset from %rbp
+};
+
+// Top-level functions and declarations
+typedef struct Function Function;
+struct Function {
+    Function *next;
+    char *name;
+    Type *ty;
+    Var *params[6];    // Formal parameters in declaration order
+    int nparams;
+    Var *locals;       // All locals and params belonging to this function
+    int stack_size;    // Total frame bytes (16-byte aligned)
+    bool is_definition;
+    struct Node *body; // Compound statement body when is_definition is true
+};
+
+// AST nodes
+typedef enum {
+    ND_ADD,       // +
+    ND_SUB,       // -
+    ND_MUL,       // *
+    ND_DIV,       // /
+    ND_EQ,        // ==
+    ND_NE,        // !=
+    ND_LT,        // <
+    ND_LE,        // <=
+    ND_NEG,       // Unary -
+    ND_ASSIGN,    // =
+    ND_VAR,       // Variable reference
+    ND_NUM,       // Integer literal
+    ND_RETURN,    // return statement
+    ND_IF,        // if statement
+    ND_WHILE,     // while statement
+    ND_FOR,       // for statement
+    ND_BLOCK,     // { ... } block or empty statement
+    ND_EXPR_STMT, // Expression statement
+    ND_FUNCALL,   // Function call
+    ND_ADDR,      // Unary &
+    ND_DEREF,     // Unary *
+} NodeKind;
+
+typedef struct Node Node;
+struct Node {
+    NodeKind kind;
+    Type *ty;
+    Token *tok; // Representative source token for diagnostics
+    Node *lhs;
+    Node *rhs;
+    long val;   // ND_NUM value
+    Var *var;   // ND_VAR variable
+
+    // Control flow
+    Node *cond;
+    Node *then;
+    Node *els;
+    Node *init;
+    Node *inc;
+
+    // Compound statement
+    Node *body;
+    Node *next;
+
+    // Function call
+    char *funcname;
+    Type *func_ty; // Known function type if declared
+    Node *args[6];
+    int nargs;
+};
+
+// Shared compiler state
+extern TargetOS target_os;
+extern Type *ty_void;
+extern Type *ty_int;
+
+// tokenize.c
+void error(char *fmt, ...);
+void error_at(char *loc, char *fmt, ...);
+void error_tok(Token *tok, char *fmt, ...);
+void *xcalloc(size_t nmemb, size_t size);
+char *strndup_len(const char *s, int len);
+bool equal(Token *tok, char *op);
+bool consume(Token **rest, Token *tok, char *op);
+Token *skip(Token *tok, char *op);
+Token *tokenize(char *filename, char *input);
+
+// type.c
+bool is_integer(Type *ty);
+Type *copy_type(Type *ty);
+Type *pointer_to(Type *base);
+Type *array_of(Type *base, int len);
+Type *func_type(Type *return_ty);
+void add_type(Node *node);
+
+// parse.c
+Function *parse(Token *tok);
+
+// codegen.c
+int align_to(int n, int align);
+void codegen(Function *prog, FILE *out);
+
+#endif
