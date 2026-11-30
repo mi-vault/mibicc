@@ -15,7 +15,8 @@ typedef enum {
 typedef enum {
     TK_RESERVED, // Keywords or punctuators (+, -, *, /, (, ), etc.)
     TK_IDENT,    // Identifiers
-    TK_NUM,      // Integer literals
+    TK_STR,      // String literals
+    TK_NUM,      // Integer and character literals
     TK_EOF,      // End-of-file marker
 } TokenKind;
 
@@ -26,11 +27,14 @@ struct Token {
     long val;  // Literal value when kind == TK_NUM
     char *loc; // Slice pointer into current_input
     int len;   // Slice length in bytes
+    struct Type *ty; // Used if TK_STR
+    char *str;       // Decoded string contents including trailing '\0' if TK_STR
 };
 
 // Type system
 typedef enum {
     TY_VOID,
+    TY_CHAR,
     TY_INT,
     TY_PTR,
     TY_ARRAY,
@@ -41,6 +45,7 @@ typedef struct Type Type;
 struct Type {
     TypeKind kind;
     int size;      // sizeof() value in bytes
+    int align;     // Alignment in bytes
     Type *base;    // Pointed-to / element type
 
     // Array
@@ -53,14 +58,24 @@ struct Type {
     Token *name;   // Parameter identifier token (optional in prototypes)
 };
 
-// Variables and parameters
+// Variables (local, parameter, or global/string-literal)
 typedef struct Var Var;
 struct Var {
     Var *next;
-    char *name;
+    char *name;    // Identifier slice (locals) or NUL-terminated label/name (globals)
     int len;
     Type *ty;
-    int offset; // Offset from %rbp
+    bool is_local;
+
+    // Local variable
+    int offset;    // Offset from %rbp
+
+    // Global variable or string literal
+    char *init_data;      // Raw bytes when initialized as byte array (e.g. string literal)
+    bool has_init_val;    // True when initialized with a scalar constant or global label
+    long init_val;        // Scalar initializer value
+    char *init_label;     // Global symbol label when initialized with &label / string
+    bool is_static_label; // True for anonymous string literals (.L..N), omits .globl
 };
 
 // Top-level functions and declarations
@@ -75,6 +90,13 @@ struct Function {
     int stack_size;    // Total frame bytes (16-byte aligned)
     bool is_definition;
     struct Node *body; // Compound statement body when is_definition is true
+};
+
+// Parsed program (globals + functions)
+typedef struct Program Program;
+struct Program {
+    Var *globals;
+    Function *fns;
 };
 
 // AST nodes
@@ -133,6 +155,7 @@ struct Node {
 // Shared compiler state
 extern TargetOS target_os;
 extern Type *ty_void;
+extern Type *ty_char;
 extern Type *ty_int;
 
 // tokenize.c
@@ -155,10 +178,10 @@ Type *func_type(Type *return_ty);
 void add_type(Node *node);
 
 // parse.c
-Function *parse(Token *tok);
+Program *parse(Token *tok);
 
 // codegen.c
 int align_to(int n, int align);
-void codegen(Function *prog, FILE *out);
+void codegen(Program *prog, FILE *out);
 
 #endif

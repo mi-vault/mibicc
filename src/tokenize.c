@@ -120,13 +120,115 @@ static bool is_ident2(unsigned char c) {
 
 static bool is_keyword(Token *tok) {
     static const char *const kw[] = {
-        "return", "if", "else", "while", "for", "int", "void", "sizeof",
+        "return", "if", "else", "while", "for", "int", "char", "void", "sizeof",
     };
     for (size_t i = 0; i < sizeof(kw) / sizeof(*kw); i++) {
         if (equal(tok, (char *)kw[i]))
             return true;
     }
     return false;
+}
+
+static int from_hex(unsigned char c) {
+    if ('0' <= c && c <= '9')
+        return c - '0';
+    if ('a' <= c && c <= 'f')
+        return c - 'a' + 10;
+    return c - 'A' + 10;
+}
+
+static int read_escaped_char(char **new_pos, char *p) {
+    if ('0' <= *p && *p <= '7') {
+        int c = *p++ - '0';
+        if ('0' <= *p && *p <= '7') {
+            c = (c << 3) + (*p++ - '0');
+            if ('0' <= *p && *p <= '7')
+                c = (c << 3) + (*p++ - '0');
+        }
+        *new_pos = p;
+        return c;
+    }
+
+    if (*p == 'x') {
+        p++;
+        if (!isxdigit((unsigned char)*p))
+            error_at(p, "invalid hex escape sequence");
+        int c = 0;
+        for (; isxdigit((unsigned char)*p); p++)
+            c = (c << 4) + from_hex((unsigned char)*p);
+        *new_pos = p;
+        return c;
+    }
+
+    *new_pos = p + 1;
+    switch (*p) {
+    case 'a': return '\a';
+    case 'b': return '\b';
+    case 't': return '\t';
+    case 'n': return '\n';
+    case 'v': return '\v';
+    case 'f': return '\f';
+    case 'r': return '\r';
+    case '\0':
+        error_at(p, "unclosed escape sequence");
+        return 0;
+    default: return (unsigned char)*p;
+    }
+}
+
+static char *string_literal_end(char *p) {
+    char *start = p;
+    for (; *p != '"'; p++) {
+        if (*p == '\n' || *p == '\0')
+            error_at(start, "unclosed string literal");
+        if (*p == '\\') {
+            p++;
+            if (*p == '\0' || *p == '\n')
+                error_at(start, "unclosed string literal");
+        }
+    }
+    return p;
+}
+
+static Token *read_string_literal(Token *cur, char *start) {
+    char *end = string_literal_end(start + 1);
+    size_t max_len = (size_t)(end - start) + 1;
+    char *buf = xcalloc(1, max_len);
+    int len = 0;
+
+    for (char *p = start + 1; p < end;) {
+        if (*p == '\\')
+            buf[len++] = (char)read_escaped_char(&p, p + 1);
+        else
+            buf[len++] = *p++;
+    }
+    buf[len++] = '\0';
+
+    Token *tok = new_token(TK_STR, cur, start, (int)(end - start) + 1);
+    tok->ty = array_of(ty_char, len);
+    tok->str = buf;
+    return tok;
+}
+
+static Token *read_char_literal(Token *cur, char *start) {
+    char *p = start + 1;
+    if (*p == '\0' || *p == '\n')
+        error_at(start, "unclosed char literal");
+    if (*p == '\'')
+        error_at(start, "empty character constant");
+
+    int c;
+    if (*p == '\\')
+        c = read_escaped_char(&p, p + 1);
+    else
+        c = (unsigned char)*p++;
+
+    if (*p != '\'')
+        error_at(p, "unclosed or multi-character constant");
+
+    Token *tok = new_token(TK_NUM, cur, start, (int)(p - start) + 1);
+    tok->val = (signed char)c;
+    return tok;
 }
 
 static int read_punct(const char *p) {
@@ -168,6 +270,20 @@ Token *tokenize(char *filename, char *input) {
         // Whitespace
         if (isspace((unsigned char)*p)) {
             p++;
+            continue;
+        }
+
+        // String literal
+        if (*p == '"') {
+            cur = read_string_literal(cur, p);
+            p += cur->len;
+            continue;
+        }
+
+        // Character literal
+        if (*p == '\'') {
+            cur = read_char_literal(cur, p);
+            p += cur->len;
             continue;
         }
 

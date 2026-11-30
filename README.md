@@ -82,7 +82,7 @@ echo $?  # Outputs the evaluated result
 - [x] **Step 12:** Pointer operations and dereferencing (`&`, `*`)
 - [x] **Step 13:** Pointer arithmetic and arrays (`int`, `[]`, `sizeof`)
 - [x] **Step 14:** Function definitions, lexical scoping, file I/O, and modularization
-- [ ] **Step 15:** Global variables, `char` type, and string literals
+- [x] **Step 15:** Global variables, `char` type, and string literals
 - [ ] **Step 16:** Structs, unions, and typedefs
 - [ ] **Step 17:** Self-hosting
 

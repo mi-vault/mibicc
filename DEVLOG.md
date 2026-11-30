@@ -323,3 +323,20 @@ Step 14 transitions `mibicc` from an expression-snippet compiler with an implici
 - **Integer overflow & literal range checks**: Added `errno == ERANGE` validation on `strtol`, trailing suffix checks (`123abc`), `INT_MAX` bounds checks in `array_of()` and `assign_lvar_offsets()`, and safe two's complement constant folding that skips `/ 0`.
 - **Deep recursion guard**: Bounded parser and `add_type` nesting depth so deeply nested inputs (`((((...`) fail cleanly instead of overflowing the host stack.
 - **Stricter type checks**: Rejected invalid pointer dereferences (`*42;`), `void` variable declarations, and `void` value assignments; deduplicated `gen_expr` loads into `load()`/`store()` helpers; updated CI workflow with `permissions: contents: read` and SHA-pinned `actions/checkout`.
+
+---
+
+## 14. Global Variables, `char` Type, and String Literals
+
+Step 15 adds top-level global variables (`.data` emission with `.zero`, `.byte`, `.quad`, and RIP-relative addressing), the 1-byte `char` type with C integer promotion, character literals (`'a'`, `'\n'`), and string literals (`"hello"`).
+
+### `char` (1-Byte) vs `int` (8-Byte) Load/Store Widths:
+- Previously, every scalar variable was 8 bytes wide and `load()`/`store()` always issued 64-bit `mov` instructions.
+- Writing 8 bytes to a 1-byte `char` slot would overwrite 7 neighboring bytes on the stack, and reading 1 byte without sign extension would fail negative comparisons like `char x = -1; x == -1`.
+- `load()` now emits `movsbq (%rax), %rax` for `ty->size == 1` (sign-extending the byte to full 64-bit `%rax`), and `store()` emits `mov %dil, (%rax)` followed by `movsbq %dil, %rdi`.
+- Function parameter homing (`store_params`) uses 8-bit register halves (`%dil`, `%sil`, `%dl`, `%cl`, `%r8b`, `%r9b` on Linux; `%cl`, `%dl`, `%r8b`, `%r9b` on Windows) for `char` parameters.
+
+### Global Variables & RIP-Relative Addressing:
+- `parse()` maintains a persistent base `Scope` for file-level symbols so locals and parameters shadow globals cleanly while global arrays/scalars remain accessible across functions.
+- In `gen_addr()`, local variables emit `lea offset(%rbp), %rax` while globals and string literals emit position-independent `lea symbol(%rip), %rax`.
+- String literals tokenize into decoded byte arrays (handling `\n`, `\t`, `\0`, octal `\NNN`, and hex `\xHH` escapes) and lower to anonymous static `char[N]` globals emitted as `.byte` directives in `.data`, making `sizeof("abc") == 4`, `"abc"[1]`, and `char *p = "abc"` work uniformly.

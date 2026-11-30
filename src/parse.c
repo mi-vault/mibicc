@@ -16,12 +16,15 @@ struct Scope {
     VarScope *vars;
 };
 
-// Per-function and top-level parser state
+// Parser state
 static Var *locals;
 static Var **locals_tail;
+static Var *globals;
+static Var **globals_tail;
 static Scope *scope;
 static Function *functions;
 static int parse_depth;
+static int str_seq;
 
 static void enter_depth(Token *tok) {
     if (++parse_depth > 256)
@@ -69,20 +72,6 @@ static Var *find_var_current_scope(Token *tok) {
     return NULL;
 }
 
-static Var *new_lvar(Token *tok, Type *ty) {
-    if (find_var_current_scope(tok))
-        error_tok(tok, "redeclaration of variable");
-
-    Var *v = xcalloc(1, sizeof(Var));
-    v->name = tok->loc;
-    v->len = tok->len;
-    v->ty = ty;
-    *locals_tail = v;
-    locals_tail = &v->next;
-    push_scope(v);
-    return v;
-}
-
 static Function *find_func(const char *name) {
     for (Function *fn = functions; fn; fn = fn->next) {
         if (strcmp(fn->name, name) == 0)
@@ -106,8 +95,53 @@ static Function *register_func_decl(Token *name_tok, Type *ty) {
     return fn;
 }
 
+static Var *new_lvar(Token *tok, Type *ty) {
+    if (find_var_current_scope(tok))
+        error_tok(tok, "redeclaration of variable");
+
+    Var *v = xcalloc(1, sizeof(Var));
+    v->name = tok->loc;
+    v->len = tok->len;
+    v->ty = ty;
+    v->is_local = true;
+    *locals_tail = v;
+    locals_tail = &v->next;
+    push_scope(v);
+    return v;
+}
+
+static Var *new_gvar(Token *tok, char *name, int len, Type *ty, bool is_static_label) {
+    if (!is_static_label) {
+        if (find_var_current_scope(tok))
+            error_tok(tok, "redeclaration of global variable");
+        if (find_func(name))
+            error_tok(tok, "symbol '%s' already declared as function", name);
+    }
+
+    Var *v = xcalloc(1, sizeof(Var));
+    v->name = name;
+    v->len = len;
+    v->ty = ty;
+    v->is_local = false;
+    v->is_static_label = is_static_label;
+    *globals_tail = v;
+    globals_tail = &v->next;
+    if (!is_static_label)
+        push_scope(v);
+    return v;
+}
+
+static Var *new_string_literal(char *str, Type *ty) {
+    char buf[32];
+    int len = snprintf(buf, sizeof(buf), ".L..%d", str_seq++);
+    char *label = strndup_len(buf, len);
+    Var *v = new_gvar(NULL, label, len, ty, true);
+    v->init_data = str;
+    return v;
+}
+
 static bool is_typename(Token *tok) {
-    return equal(tok, "int") || equal(tok, "void");
+    return equal(tok, "int") || equal(tok, "char") || equal(tok, "void");
 }
 
 static long get_number(Token *tok) {
@@ -172,6 +206,7 @@ static Node *new_var_node(Var *var, Token *tok) {
 // Forward declarations for recursive descent
 static Type *declspec(Token **rest, Token *tok);
 static Type *declarator(Token **rest, Token *tok, Type *ty, Token **name_tok, bool allow_abstract);
+static Type *typename_spec(Token **rest, Token *tok);
 static Node *declaration(Token **rest, Token *tok);
 static Node *compound_stmt(Token **rest, Token *tok);
 static Node *stmt(Token **rest, Token *tok);
@@ -232,11 +267,15 @@ static Node *new_sub(Node *lhs, Node *rhs, Token *tok) {
     return NULL;
 }
 
-// declspec = "void" | "int"
+// declspec = "void" | "char" | "int"
 static Type *declspec(Token **rest, Token *tok) {
     if (equal(tok, "void")) {
         *rest = tok->next;
         return ty_void;
+    }
+    if (equal(tok, "char")) {
+        *rest = tok->next;
+        return ty_char;
     }
     if (equal(tok, "int")) {
         *rest = tok->next;
@@ -324,6 +363,12 @@ static Type *declarator(Token **rest, Token *tok, Type *ty, Token **name_tok, bo
 
     error_tok(tok, "expected a variable name");
     return NULL;
+}
+
+// typename = declspec abstract-declarator
+static Type *typename_spec(Token **rest, Token *tok) {
+    Type *ty = declspec(&tok, tok);
+    return declarator(rest, tok, ty, NULL, true);
 }
 
 // declaration = declspec declarator ("=" assign)? ("," declarator ("=" assign)?)* ";"
@@ -612,6 +657,12 @@ static Node *unary(Token **rest, Token *tok) {
         res = new_unary(ND_DEREF, unary(rest, tok->next), tok);
         goto done;
     }
+    if (equal(tok, "sizeof") && equal(tok->next, "(") && is_typename(tok->next->next)) {
+        Type *ty = typename_spec(&tok, tok->next->next);
+        *rest = skip(tok, ")");
+        res = new_num(ty->size, tok);
+        goto done;
+    }
     if (equal(tok, "sizeof")) {
         Node *node = unary(rest, tok->next);
         add_type(node);
@@ -666,7 +717,7 @@ static Node *funcall(Token **rest, Token *tok) {
     return node;
 }
 
-// primary = "(" expr ")" | funcall | ident | num
+// primary = "(" expr ")" | funcall | ident | str | num
 static Node *primary(Token **rest, Token *tok) {
     if (equal(tok, "(")) {
         Node *node = expr(&tok, tok->next);
@@ -681,6 +732,12 @@ static Node *primary(Token **rest, Token *tok) {
         Var *var = find_var(tok);
         if (!var)
             error_tok(tok, "undefined variable");
+        *rest = tok->next;
+        return new_var_node(var, tok);
+    }
+
+    if (tok->kind == TK_STR) {
+        Var *var = new_string_literal(tok->str, tok->ty);
         *rest = tok->next;
         return new_var_node(var, tok);
     }
@@ -712,9 +769,11 @@ static void create_param_lvars(Function *fn, Type *param_ty) {
 static void assign_lvar_offsets(Function *fn) {
     long offset = 0;
     for (Var *v = fn->locals; v; v = v->next) {
-        if (offset > INT_MAX - v->ty->size)
+        int align = v->ty->align > 0 ? v->ty->align : 1;
+        long aligned = align_to((int)offset, align);
+        if (aligned < offset || aligned > INT_MAX - v->ty->size)
             error("stack frame size overflow in function %s", fn->name);
-        offset += v->ty->size;
+        offset = aligned + v->ty->size;
         v->offset = -(int)offset;
     }
     fn->stack_size = align_to((int)offset, 16);
@@ -742,15 +801,11 @@ static Node *compound_body(Token **rest, Token *tok, Token *start) {
     return node;
 }
 
-// function = declspec declarator (";" | "{" compound-body)
-static Function *parse_function(Token **rest, Token *tok) {
-    Type *basety = declspec(&tok, tok);
-    Token *name_tok = NULL;
-    Type *ty = declarator(&tok, tok, basety, &name_tok, false);
-    if (ty->kind != TY_FUNC)
-        error_tok(name_tok, "expected function declaration or definition");
-
+static Function *parse_function(Token **rest, Token *tok, Token *name_tok, Type *ty) {
     char *name = strndup_len(name_tok->loc, name_tok->len);
+    if (find_var_current_scope(name_tok))
+        error_tok(name_tok, "symbol '%s' already declared as global variable", name);
+
     Function *existing = find_func(name);
     bool is_def = !consume(&tok, tok, ";");
 
@@ -774,7 +829,6 @@ static Function *parse_function(Token **rest, Token *tok) {
         return fn;
     }
 
-    // Verify all parameters have names before entering scope
     for (Type *p = ty->params; p; p = p->next) {
         if (!p->name)
             error_tok(tok, "omitted parameter name in function definition");
@@ -798,25 +852,111 @@ static Function *parse_function(Token **rest, Token *tok) {
     return fn;
 }
 
-// program = function*
-Function *parse(Token *tok) {
+static void apply_global_init(Var *v, Node *init) {
+    add_type(init);
+
+    if (is_integer(v->ty)) {
+        if (init->kind != ND_NUM)
+            error_tok(init->tok, "global initializer is not a compile-time constant");
+        v->has_init_val = true;
+        v->init_val = init->val;
+        return;
+    }
+
+    if (v->ty->kind == TY_PTR) {
+        if (init->kind == ND_NUM && init->val == 0) {
+            v->has_init_val = true;
+            v->init_val = 0;
+            return;
+        }
+        if (init->kind == ND_VAR && init->var->ty->kind == TY_ARRAY && !init->var->is_local) {
+            v->has_init_val = true;
+            v->init_label = init->var->name;
+            return;
+        }
+        if (init->kind == ND_ADDR && init->lhs->kind == ND_VAR && !init->lhs->var->is_local) {
+            v->has_init_val = true;
+            v->init_label = init->lhs->var->name;
+            return;
+        }
+        error_tok(init->tok, "unsupported global pointer initializer");
+    }
+
+    if (v->ty->kind == TY_ARRAY && v->ty->base->kind == TY_CHAR &&
+        init->kind == ND_VAR && init->var->init_data) {
+        v->init_data = xcalloc(1, (size_t)v->ty->size);
+        int copy_len = init->var->ty->size < v->ty->size ? init->var->ty->size : v->ty->size;
+        memcpy(v->init_data, init->var->init_data, (size_t)copy_len);
+        return;
+    }
+
+    error_tok(init->tok, "unsupported global initializer");
+}
+
+static void parse_global_var(Token **rest, Token *tok, Type *basety, Token *first_name, Type *first_ty) {
+    Token *name_tok = first_name;
+    Type *ty = first_ty;
+
+    for (int i = 0;; i++) {
+        if (i > 0) {
+            tok = skip(tok, ",");
+            ty = declarator(&tok, tok, basety, &name_tok, false);
+        }
+        if (ty->kind == TY_VOID)
+            error_tok(name_tok, "global variable declared void");
+        if (ty->kind == TY_FUNC)
+            error_tok(name_tok, "unexpected function declarator in variable list");
+
+        char *name = strndup_len(name_tok->loc, name_tok->len);
+        Var *v = new_gvar(name_tok, name, name_tok->len, ty, false);
+
+        if (consume(&tok, tok, "=")) {
+            Node *init = assign(&tok, tok);
+            apply_global_init(v, init);
+        }
+
+        if (consume(&tok, tok, ";"))
+            break;
+    }
+
+    *rest = tok;
+}
+
+// program = (global-variable | function)*
+Program *parse(Token *tok) {
+    globals = NULL;
+    globals_tail = &globals;
     functions = NULL;
     parse_depth = 0;
+    str_seq = 0;
+
+    // Persistent file-level scope at the base of the scope stack
+    scope = xcalloc(1, sizeof(Scope));
 
     Function head;
     head.next = NULL;
     Function *cur = &head;
 
     while (tok->kind != TK_EOF) {
-        Function *fn = parse_function(&tok, tok);
-        // Append newly created Function objects in source order without duplicating prototypes
-        if (fn->is_definition) {
-            Function *copy = xcalloc(1, sizeof(Function));
-            *copy = *fn;
-            copy->next = NULL;
-            cur = cur->next = copy;
+        Type *basety = declspec(&tok, tok);
+        Token *name_tok = NULL;
+        Type *ty = declarator(&tok, tok, basety, &name_tok, false);
+
+        if (ty->kind == TY_FUNC) {
+            Function *fn = parse_function(&tok, tok, name_tok, ty);
+            if (fn->is_definition) {
+                Function *copy = xcalloc(1, sizeof(Function));
+                *copy = *fn;
+                copy->next = NULL;
+                cur = cur->next = copy;
+            }
+        } else {
+            parse_global_var(&tok, tok, basety, name_tok, ty);
         }
     }
 
-    return head.next;
+    Program *prog = xcalloc(1, sizeof(Program));
+    prog->globals = globals;
+    prog->fns = head.next;
+    return prog;
 }

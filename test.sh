@@ -422,7 +422,6 @@ assert_error "int main(void) { int x; return 1 - &x; }"
 assert_error "int main(void) { void x; return 0; }"
 assert_error "void f(void) { return; } int main(void) { int x = f(); return 0; }"
 assert_error "int f(void) { return 1; } int f(void) { return 2; } int main(void) { return f(); }"
-assert_error "int x; int main(void) { return x; }"
 
 # Missing file error check
 if ./mibicc nonexistent_file_12345.c -o tmp.s 2>/dev/null; then
@@ -442,5 +441,72 @@ if [ "$rc" -ne 1 ]; then
 else
   echo "[deep paren DoS guard] => rejected cleanly (exit 1, no crash)"
 fi
+
+# Global variables, char type, and string/char literals (Step 15)
+assert 0  "int g1; int g2[4]; int main(void) { return g1; }"
+assert 20 "int g1; int g2[4]; int main(void) { g1=5; g2[0]=1; g2[3]=14; return g1 + g2[0] + g2[3]; }"
+assert 42 "int g = 42; int main(void) { return g; }"
+assert 15 "int g = 10 + 5; int main(void) { return g; }"
+assert 7  "int g = 7; int main(void) { int g = 3; return g + 4; }"
+assert 10 "int g = 7; int main(void) { { int g = 3; } return g + 3; }"
+assert 55 "int g = 10; int *gp = &g; int main(void) { *gp = 55; return g; }"
+
+# char type, 1-byte loads/stores, sign extension, and promotions
+assert_main 1   "char x = 1; return x;"
+assert_main 3   "char x = 1; char y = 2; return x + y;"
+assert_main 1   "char x = -1; return x == -1;"
+assert_main 1   "char x; return (x = 257);"
+assert_main 1   "char a[3]; a[0] = -1; a[1] = 2; a[2] = 3; int y = 4; return a[0] + y == 3;"
+assert_main 6   "char a[3]; a[0] = 1; a[1] = 2; a[2] = 3; return a[0] + a[1] + a[2];"
+assert_main 1   "char x; return sizeof(x);"
+assert_main 1   "return sizeof(char);"
+assert_main 8   "return sizeof(int);"
+assert_main 8   "char x = 1; return sizeof(x + 1);"
+assert_main 10  "char a[10]; return sizeof(a);"
+
+# char parameters on Linux and Windows ABIs
+assert 15 "int sum_char(char a, char b, char c, char d, char e, char f) { return a + b + c + d + e + f; } int main(void) { return sum_char(1, 2, 3, 4, 5, 0); }"
+assert 4  "int sub_char(char a, char b, char c) { return a - b - c; } int main(void) { return sub_char(7, 2, 1); }"
+assert_target 21 "windows" "int win_sum_char6(char a, char b, char c, char d, char e, char f) { return a + b + c + d + e + f; } int main(void) { return win_sum_char6(1, 2, 3, 4, 5, 6); }"
+
+# String literals and escapes
+assert_main 0   'return ""[0];'
+assert_main 1   'return sizeof("");'
+assert_main 97  'return "abc"[0];'
+assert_main 98  'return "abc"[1];'
+assert_main 99  'return "abc"[2];'
+assert_main 0   'return "abc"[3];'
+assert_main 4   'return sizeof("abc");'
+assert_main 98  'char *p = "abc"; return p[1];'
+assert_main 99  'char *p = "abc" + 2; return *p;'
+assert_main 7   'return "\a"[0];'
+assert_main 8   'return "\b"[0];'
+assert_main 9   'return "\t"[0];'
+assert_main 10  'return "\n"[0];'
+assert_main 11  'return "\v"[0];'
+assert_main 12  'return "\f"[0];'
+assert_main 13  'return "\r"[0];'
+assert_main 0   'return "\0"[0];'
+assert_main 97  'return "\x61"[0];'
+assert_main 97  'return "\141"[0];'
+assert 104 'char *g_msg = "hello"; int main(void) { return g_msg[0]; }'
+assert 101 'char g_buf[6] = "hello"; int main(void) { return g_buf[1]; }'
+
+# Character literals
+assert_main 97  "return 'a';"
+assert_main 10  "return '\n';"
+assert_main 39  "return '\'';"
+assert_main 92  "return '\\\\';"
+assert_main 8   "return sizeof('a');"
+
+# Step 15 error checks
+assert_error 'int main(void) { char *s = "unclosed; return 0; }'
+assert_error 'int main(void) { return "\x"[0]; }'
+assert_error "int main(void) { return ''; }"
+assert_error "int main(void) { return 'ab'; }"
+assert_error "int a = 1; int b = a; int main(void) { return 0; }"
+assert_error "int g; int g; int main(void) { return 0; }"
+assert_error "int f; int f(void) { return 0; } int main(void) { return 0; }"
+assert_error "int f(void) { return 0; } int f; int main(void) { return 0; }"
 
 echo OK

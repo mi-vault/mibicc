@@ -142,7 +142,7 @@ int main(int argc, char **argv) {
     char *source = opt_e ? strndup_len(opt_e, (int)strlen(opt_e)) : read_file(input_path);
 
     Token *tok = tokenize(filename, source);
-    Function *prog = parse(tok);
+    Program *prog = parse(tok);
 
     FILE *out = open_output(opt_o);
     codegen(prog, out);

@@ -1,14 +1,16 @@
 #include "mibicc.h"
 #include <limits.h>
 
-static Type ty_void_obj = {TY_VOID, 1, NULL, 0, NULL, NULL, NULL, NULL};
-static Type ty_int_obj = {TY_INT, 8, NULL, 0, NULL, NULL, NULL, NULL};
+static Type ty_void_obj = {TY_VOID, 1, 1, NULL, 0, NULL, NULL, NULL, NULL};
+static Type ty_char_obj = {TY_CHAR, 1, 1, NULL, 0, NULL, NULL, NULL, NULL};
+static Type ty_int_obj  = {TY_INT,  8, 8, NULL, 0, NULL, NULL, NULL, NULL};
 
 Type *ty_void = &ty_void_obj;
-Type *ty_int = &ty_int_obj;
+Type *ty_char = &ty_char_obj;
+Type *ty_int  = &ty_int_obj;
 
 bool is_integer(Type *ty) {
-    return ty->kind == TY_INT;
+    return ty->kind == TY_CHAR || ty->kind == TY_INT;
 }
 
 Type *copy_type(Type *ty) {
@@ -21,6 +23,7 @@ Type *pointer_to(Type *base) {
     Type *ty = xcalloc(1, sizeof(Type));
     ty->kind = TY_PTR;
     ty->size = 8;
+    ty->align = 8;
     ty->base = base;
     return ty;
 }
@@ -36,6 +39,7 @@ Type *array_of(Type *base, int len) {
     Type *ty = xcalloc(1, sizeof(Type));
     ty->kind = TY_ARRAY;
     ty->size = base->size * len;
+    ty->align = base->align;
     ty->base = base;
     ty->array_len = len;
     return ty;
@@ -45,6 +49,7 @@ Type *func_type(Type *return_ty) {
     Type *ty = xcalloc(1, sizeof(Type));
     ty->kind = TY_FUNC;
     ty->size = 1;
+    ty->align = 1;
     ty->return_ty = return_ty;
     return ty;
 }
@@ -76,7 +81,8 @@ static void add_type_depth(Node *node, int depth) {
     case ND_NEG:
         if (node->lhs->ty->kind == TY_VOID || (node->rhs && node->rhs->ty->kind == TY_VOID))
             error_tok(node->tok, "invalid void operand");
-        node->ty = node->lhs->ty;
+        // Integer promotion: char promotes to int in arithmetic
+        node->ty = (node->lhs->ty->kind == TY_CHAR) ? ty_int : node->lhs->ty;
         return;
 
     case ND_ASSIGN:

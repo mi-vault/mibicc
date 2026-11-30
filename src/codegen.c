@@ -3,8 +3,10 @@
 static int label_seq = 0;
 static Function *current_fn;
 
+static const char *argreg8_linux[]  = {"%dil", "%sil", "%dl", "%cl", "%r8b", "%r9b"};
 static const char *argreg64_linux[] = {"%rdi", "%rsi", "%rdx", "%rcx", "%r8", "%r9"};
-static const char *argreg64_win[] = {"%rcx", "%rdx", "%r8", "%r9"};
+static const char *argreg8_win[]    = {"%cl", "%dl", "%r8b", "%r9b"};
+static const char *argreg64_win[]   = {"%rcx", "%rdx", "%r8", "%r9"};
 
 int align_to(int n, int align) {
     return (n + align - 1) / align * align;
@@ -17,7 +19,10 @@ static void gen_stmt(Node *node, FILE *out);
 static void gen_addr(Node *node, FILE *out) {
     switch (node->kind) {
     case ND_VAR:
-        fprintf(out, "  lea %d(%%rbp), %%rax\n", node->var->offset);
+        if (node->var->is_local)
+            fprintf(out, "  lea %d(%%rbp), %%rax\n", node->var->offset);
+        else
+            fprintf(out, "  lea %s(%%rip), %%rax\n", node->var->name);
         fprintf(out, "  push %%rax\n");
         return;
     case ND_DEREF:
@@ -32,16 +37,25 @@ static void gen_addr(Node *node, FILE *out) {
 static void load(Type *ty, FILE *out) {
     if (ty->kind == TY_ARRAY)
         return;
+
     fprintf(out, "  pop %%rax\n");
-    fprintf(out, "  mov (%%rax), %%rax\n");
+    if (ty->size == 1)
+        fprintf(out, "  movsbq (%%rax), %%rax\n");
+    else
+        fprintf(out, "  mov (%%rax), %%rax\n");
     fprintf(out, "  push %%rax\n");
 }
 
-// Pops RHS value and LHS address, stores value, and leaves value on stack
-static void store(FILE *out) {
+// Pops RHS value and LHS address, stores value with width ty->size, and leaves result on stack
+static void store(Type *ty, FILE *out) {
     fprintf(out, "  pop %%rdi\n");
     fprintf(out, "  pop %%rax\n");
-    fprintf(out, "  mov %%rdi, (%%rax)\n");
+    if (ty->size == 1) {
+        fprintf(out, "  mov %%dil, (%%rax)\n");
+        fprintf(out, "  movsbq %%dil, %%rdi\n");
+    } else {
+        fprintf(out, "  mov %%rdi, (%%rax)\n");
+    }
     fprintf(out, "  push %%rdi\n");
 }
 
@@ -69,7 +83,7 @@ static void gen_expr(Node *node, FILE *out) {
     case ND_ASSIGN:
         gen_addr(node->lhs, out);
         gen_expr(node->rhs, out);
-        store(out);
+        store(node->ty, out);
         return;
 
     case ND_NEG:
@@ -284,28 +298,59 @@ static void gen_stmt(Node *node, FILE *out) {
 static void store_params(Function *fn, FILE *out) {
     for (int i = 0; i < fn->nparams; i++) {
         Var *param = fn->params[i];
+        bool is_byte = (param->ty->size == 1);
+
         if (target_os == TARGET_LINUX) {
-            fprintf(out, "  mov %s, %d(%%rbp)\n", argreg64_linux[i], param->offset);
+            const char *reg = is_byte ? argreg8_linux[i] : argreg64_linux[i];
+            fprintf(out, "  mov %s, %d(%%rbp)\n", reg, param->offset);
         } else if (target_os == TARGET_WINDOWS) {
             if (i < 4) {
-                fprintf(out, "  mov %s, %d(%%rbp)\n", argreg64_win[i], param->offset);
+                const char *reg = is_byte ? argreg8_win[i] : argreg64_win[i];
+                fprintf(out, "  mov %s, %d(%%rbp)\n", reg, param->offset);
             } else {
                 int caller_offset = (i == 4) ? 48 : 56;
                 fprintf(out, "  mov %d(%%rbp), %%rax\n", caller_offset);
-                fprintf(out, "  mov %%rax, %d(%%rbp)\n", param->offset);
+                if (is_byte)
+                    fprintf(out, "  mov %%al, %d(%%rbp)\n", param->offset);
+                else
+                    fprintf(out, "  mov %%rax, %d(%%rbp)\n", param->offset);
             }
         }
     }
 }
 
-void codegen(Function *prog, FILE *out) {
-    for (Function *fn = prog; fn; fn = fn->next) {
+static void emit_data(Program *prog, FILE *out) {
+    for (Var *v = prog->globals; v; v = v->next) {
+        fprintf(out, "  .data\n");
+        if (!v->is_static_label)
+            fprintf(out, "  .globl %s\n", v->name);
+        fprintf(out, "%s:\n", v->name);
+
+        if (v->init_data) {
+            for (int i = 0; i < v->ty->size; i++)
+                fprintf(out, "  .byte %d\n", (unsigned char)v->init_data[i]);
+        } else if (v->has_init_val) {
+            if (v->init_label)
+                fprintf(out, "  .quad %s\n", v->init_label);
+            else if (v->ty->size == 1)
+                fprintf(out, "  .byte %ld\n", v->init_val & 0xff);
+            else
+                fprintf(out, "  .quad %ld\n", v->init_val);
+        } else {
+            fprintf(out, "  .zero %d\n", v->ty->size);
+        }
+    }
+}
+
+static void emit_text(Program *prog, FILE *out) {
+    for (Function *fn = prog->fns; fn; fn = fn->next) {
         if (!fn->is_definition)
             continue;
 
         current_fn = fn;
 
         fprintf(out, "  .globl %s\n", fn->name);
+        fprintf(out, "  .text\n");
         fprintf(out, "%s:\n", fn->name);
 
         // Prologue
@@ -329,6 +374,11 @@ void codegen(Function *prog, FILE *out) {
         fprintf(out, "  pop %%rbp\n");
         fprintf(out, "  ret\n\n");
     }
+}
+
+void codegen(Program *prog, FILE *out) {
+    emit_data(prog, out);
+    emit_text(prog, out);
 
     if (target_os == TARGET_LINUX)
         fprintf(out, ".section .note.GNU-stack,\"\",@progbits\n");
