@@ -24,9 +24,9 @@ typedef struct Token Token;
 struct Token {
     TokenKind kind;
     Token *next;
-    long val;  // Literal value when kind == TK_NUM
-    char *loc; // Slice pointer into current_input
-    int len;   // Slice length in bytes
+    long val;        // Literal value when kind == TK_NUM
+    char *loc;       // Slice pointer into current_input
+    int len;         // Slice length in bytes
     struct Type *ty; // Used if TK_STR
     char *str;       // Decoded string contents including trailing '\0' if TK_STR
 };
@@ -38,24 +38,38 @@ typedef enum {
     TY_INT,
     TY_PTR,
     TY_ARRAY,
+    TY_STRUCT,
+    TY_UNION,
     TY_FUNC,
 } TypeKind;
+
+typedef struct Member Member;
 
 typedef struct Type Type;
 struct Type {
     TypeKind kind;
-    int size;      // sizeof() value in bytes
+    int size;      // sizeof() value in bytes (-1 for incomplete struct/union)
     int align;     // Alignment in bytes
     Type *base;    // Pointed-to / element type
 
     // Array
     int array_len;
 
+    // Struct / Union
+    Member *members;
+
     // Function
     Type *return_ty;
     Type *params;
     Type *next;    // Next parameter type in list
     Token *name;   // Parameter identifier token (optional in prototypes)
+};
+
+struct Member {
+    Member *next;
+    Type *ty;
+    Token *name;
+    int offset;
 };
 
 // Variables (local, parameter, or global/string-literal)
@@ -122,6 +136,7 @@ typedef enum {
     ND_FUNCALL,   // Function call
     ND_ADDR,      // Unary &
     ND_DEREF,     // Unary *
+    ND_MEMBER,    // . (struct/union member access)
 } NodeKind;
 
 typedef struct Node Node;
@@ -131,8 +146,9 @@ struct Node {
     Token *tok; // Representative source token for diagnostics
     Node *lhs;
     Node *rhs;
-    long val;   // ND_NUM value
-    Var *var;   // ND_VAR variable
+    long val;       // ND_NUM value
+    Var *var;       // ND_VAR variable
+    Member *member; // ND_MEMBER field
 
     // Control flow
     Node *cond;
@@ -175,6 +191,7 @@ Type *copy_type(Type *ty);
 Type *pointer_to(Type *base);
 Type *array_of(Type *base, int len);
 Type *func_type(Type *return_ty);
+Type *struct_type(void);
 void add_type(Node *node);
 
 // parse.c

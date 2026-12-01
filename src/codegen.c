@@ -28,14 +28,20 @@ static void gen_addr(Node *node, FILE *out) {
     case ND_DEREF:
         gen_expr(node->lhs, out);
         return;
+    case ND_MEMBER:
+        gen_addr(node->lhs, out);
+        fprintf(out, "  pop %%rax\n");
+        fprintf(out, "  add $%d, %%rax\n", node->member->offset);
+        fprintf(out, "  push %%rax\n");
+        return;
     default:
         error_tok(node->tok, "not an lvalue");
     }
 }
 
-// Dereferences top-of-stack address unless ty is an array (array-to-pointer decay)
+// Dereferences top-of-stack address unless ty is an aggregate (array/struct/union)
 static void load(Type *ty, FILE *out) {
-    if (ty->kind == TY_ARRAY)
+    if (ty->kind == TY_ARRAY || ty->kind == TY_STRUCT || ty->kind == TY_UNION)
         return;
 
     fprintf(out, "  pop %%rax\n");
@@ -48,6 +54,15 @@ static void load(Type *ty, FILE *out) {
 
 // Pops RHS value and LHS address, stores value with width ty->size, and leaves result on stack
 static void store(Type *ty, FILE *out) {
+    if (ty->kind == TY_STRUCT || ty->kind == TY_UNION) {
+        fprintf(out, "  pop %%rsi\n");
+        fprintf(out, "  pop %%rdi\n");
+        fprintf(out, "  push %%rdi\n");
+        fprintf(out, "  mov $%d, %%rcx\n", ty->size);
+        fprintf(out, "  rep movsb\n");
+        return;
+    }
+
     fprintf(out, "  pop %%rdi\n");
     fprintf(out, "  pop %%rax\n");
     if (ty->size == 1) {
@@ -76,6 +91,7 @@ static void gen_expr(Node *node, FILE *out) {
         return;
 
     case ND_VAR:
+    case ND_MEMBER:
         gen_addr(node, out);
         load(node->ty, out);
         return;

@@ -1,9 +1,9 @@
 #include "mibicc.h"
 #include <limits.h>
 
-static Type ty_void_obj = {TY_VOID, 1, 1, NULL, 0, NULL, NULL, NULL, NULL};
-static Type ty_char_obj = {TY_CHAR, 1, 1, NULL, 0, NULL, NULL, NULL, NULL};
-static Type ty_int_obj  = {TY_INT,  8, 8, NULL, 0, NULL, NULL, NULL, NULL};
+static Type ty_void_obj = {.kind = TY_VOID, .size = 1, .align = 1};
+static Type ty_char_obj = {.kind = TY_CHAR, .size = 1, .align = 1};
+static Type ty_int_obj  = {.kind = TY_INT,  .size = 8, .align = 8};
 
 Type *ty_void = &ty_void_obj;
 Type *ty_char = &ty_char_obj;
@@ -51,6 +51,14 @@ Type *func_type(Type *return_ty) {
     ty->size = 1;
     ty->align = 1;
     ty->return_ty = return_ty;
+    return ty;
+}
+
+Type *struct_type(void) {
+    Type *ty = xcalloc(1, sizeof(Type));
+    ty->kind = TY_STRUCT;
+    ty->size = -1; // Incomplete until definition body is parsed
+    ty->align = 1;
     return ty;
 }
 
@@ -124,6 +132,10 @@ static void add_type_depth(Node *node, int depth) {
         if (node->lhs->ty->base->kind == TY_VOID)
             error_tok(node->tok, "dereferencing a void pointer");
         node->ty = node->lhs->ty->base;
+        return;
+
+    case ND_MEMBER:
+        node->ty = node->member->ty;
         return;
 
     case ND_RETURN:

@@ -340,3 +340,22 @@ Step 15 adds top-level global variables (`.data` emission with `.zero`, `.byte`,
 - `parse()` maintains a persistent base `Scope` for file-level symbols so locals and parameters shadow globals cleanly while global arrays/scalars remain accessible across functions.
 - In `gen_addr()`, local variables emit `lea offset(%rbp), %rax` while globals and string literals emit position-independent `lea symbol(%rip), %rax`.
 - String literals tokenize into decoded byte arrays (handling `\n`, `\t`, `\0`, octal `\NNN`, and hex `\xHH` escapes) and lower to anonymous static `char[N]` globals emitted as `.byte` directives in `.data`, making `sizeof("abc") == 4`, `"abc"[1]`, and `char *p = "abc"` work uniformly.
+
+---
+
+## 15. Structs, Unions, and Typedefs
+
+Step 16 adds `struct`, `union`, member access (`.` and `->`), aggregate struct/union assignment, and `typedef` type aliases.
+
+### Struct & Union Memory Layout:
+- `struct_members()` parses member declarators and checks for duplicate member names or incomplete/void member types.
+- `TY_STRUCT` aligns each member offset to `m->ty->align` and rounds total struct size up to the maximum member alignment (`align_to(offset, max_align)`), matching C ABI padding rules.
+- `TY_UNION` assigns offset `0` to every member and sets size/alignment to the aligned maximum across all fields.
+
+### Separate Tag Namespace & Forward Struct Typedefs:
+- Added `TagScope` alongside `VarScope` inside `Scope` so struct/union tags (`struct Node`) live in a separate namespace from variables and typedefs, allowing `struct Foo` and `int Foo` in the same scope.
+- Forward references like `typedef struct Node Node;` create an incomplete `Type` (`size = -1`) that gets populated in-place when `struct Node { int val; Node *next; };` is defined, supporting self-referential linked structures needed for self-hosting.
+
+### Member Access & Aggregate Copy Codegen:
+- `a.x` lowers to `ND_MEMBER` (`gen_addr()` adds `member->offset` to the base address), and `p->x` desugars cleanly to `(*p).x`.
+- `load()` leaves aggregate types (`TY_ARRAY`, `TY_STRUCT`, `TY_UNION`) as addresses on the stack, and `store()` uses `rep movsb` to copy struct/union values byte-for-byte on assignment.

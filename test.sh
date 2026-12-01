@@ -509,4 +509,46 @@ assert_error "int g; int g; int main(void) { return 0; }"
 assert_error "int f; int f(void) { return 0; } int main(void) { return 0; }"
 assert_error "int f(void) { return 0; } int f; int main(void) { return 0; }"
 
+# Structs, unions, and typedefs (Step 16)
+assert_main 1  "struct { int a; int b; } x; x.a = 1; x.b = 2; return x.a;"
+assert_main 2  "struct { int a; int b; } x; x.a = 1; x.b = 2; return x.b;"
+assert_main 16 "struct { char a; int b; } x; return sizeof(x);"
+assert_main 16 "struct { int a; char b; } x; return sizeof(x);"
+assert_main 3  "struct { char a; char b; char c; } x; return sizeof(x);"
+assert_main 32 "struct { char a; int b; } x[2]; return sizeof(x);"
+assert_main 12 "struct { int a; int b; } x; int *p = &x.a; *p = 12; return x.a;"
+assert_main 6  "struct { char a[3]; int b; } x; x.a[0] = 1; x.a[1] = 2; x.a[2] = 3; return x.a[0] + x.a[1] + x.a[2];"
+
+# Tagged structs, nested structs, and arrow (->) operator
+assert_main 7  "struct S { int a; int b; }; struct S x; x.a = 3; x.b = 4; return x.a + x.b;"
+assert_main 42 "struct S { int a; int b; } x; struct S *p = &x; p->a = 10; p->b = 32; return x.a + x.b;"
+assert_main 99 "struct Inner { int v; }; struct Outer { int k; struct Inner in; }; struct Outer o; o.in.v = 99; struct Outer *p = &o; return p->in.v;"
+assert_main 10 "struct S { int a; int b; }; struct S x; x.a = 3; x.b = 7; struct S y; y = x; return y.a + y.b;"
+assert_main 24 "struct S { char a; int b; char c; }; struct S x; x.a = 1; x.b = 20; x.c = 3; struct S y = x; return y.a + y.b + y.c;"
+assert 30 "struct Node { int val; struct Node *next; }; int sum_list(struct Node *n) { int s = 0; while (n) { s = s + n->val; n = n->next; } return s; } int main(void) { struct Node a, b, c; a.val = 5; b.val = 10; c.val = 15; a.next = &b; b.next = &c; c.next = 0; return sum_list(&a); }"
+assert 42 "struct Point { int x; int y; }; struct Point g_pt; int main(void) { g_pt.x = 20; g_pt.y = 22; return g_pt.x + g_pt.y; }"
+
+# Unions (shared offset 0, size = max member aligned)
+assert_main 8  "union { int a; char b; } u; return sizeof(u);"
+assert_main 42 "union { int a; char b; } u; u.a = 0; u.b = 42; return u.a;"
+assert_main 2  "union U { int a; char b[4]; }; union U u; u.a = 258; return (u.b[0] == 2) + (u.b[1] == 1);"
+
+# Typedefs (file scope, block scope, forward struct typedefs, tag vs var namespace)
+assert 42 "typedef int MyInt; MyInt main(void) { MyInt x = 40; return x + 2; }"
+assert 32 "typedef int Arr4[4]; int main(void) { Arr4 a; return sizeof(a); }"
+assert 15 "typedef struct Node Node; struct Node { int v; Node *next; }; int main(void) { Node a, b; a.v = 5; b.v = 10; a.next = &b; return a.v + a.next->v; }"
+assert 11 "typedef struct { int a; char b; } Pair; int main(void) { Pair p; p.a = 10; p.b = 1; return p.a + p.b; }"
+assert_main 9  "typedef int T; int a = sizeof(T); { typedef char T; a = a + sizeof(T); } return a;"
+assert_main 15 "struct Foo { int x; }; int Foo = 10; struct Foo f; f.x = 5; return Foo + f.x;"
+
+# Step 16 error checks
+assert_error "struct Foo x; int main(void) { return 0; }"
+assert_error "typedef struct Foo Foo; Foo x; int main(void) { return 0; }"
+assert_error "struct S { int a; int a; }; int main(void) { return 0; }"
+assert_error "struct S { int a; }; int main(void) { struct S x; return x.b; }"
+assert_error "int main(void) { int x = 1; return x.a; }"
+assert_error "struct S { int a; }; struct S { int a; }; int main(void) { return 0; }"
+assert_error "struct S { int a; }; union S x; int main(void) { return 0; }"
+assert_error "typedef int T = 5; int main(void) { return 0; }"
+
 echo OK

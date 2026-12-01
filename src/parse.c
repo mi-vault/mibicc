@@ -8,12 +8,22 @@ struct VarScope {
     char *name;
     int len;
     Var *var;
+    Type *type_def;
+};
+
+typedef struct TagScope TagScope;
+struct TagScope {
+    TagScope *next;
+    char *name;
+    int len;
+    Type *ty;
 };
 
 typedef struct Scope Scope;
 struct Scope {
     Scope *next;
     VarScope *vars;
+    TagScope *tags;
 };
 
 // Parser state
@@ -45,31 +55,70 @@ static void leave_scope(void) {
     scope = scope->next;
 }
 
-static void push_scope(Var *var) {
-    VarScope *vs = xcalloc(1, sizeof(VarScope));
-    vs->name = var->name;
-    vs->len = var->len;
-    vs->var = var;
-    vs->next = scope->vars;
-    scope->vars = vs;
-}
-
-static Var *find_var(Token *tok) {
+static VarScope *find_var_scope(Token *tok) {
     for (Scope *sc = scope; sc; sc = sc->next) {
         for (VarScope *vs = sc->vars; vs; vs = vs->next) {
             if (vs->len == tok->len && memcmp(vs->name, tok->loc, (size_t)tok->len) == 0)
-                return vs->var;
+                return vs;
         }
     }
     return NULL;
 }
 
-static Var *find_var_current_scope(Token *tok) {
+static VarScope *find_var_scope_current(Token *tok) {
     for (VarScope *vs = scope->vars; vs; vs = vs->next) {
         if (vs->len == tok->len && memcmp(vs->name, tok->loc, (size_t)tok->len) == 0)
-            return vs->var;
+            return vs;
     }
     return NULL;
+}
+
+static VarScope *push_scope(char *name, int len) {
+    VarScope *vs = xcalloc(1, sizeof(VarScope));
+    vs->name = name;
+    vs->len = len;
+    vs->next = scope->vars;
+    scope->vars = vs;
+    return vs;
+}
+
+static Type *find_tag(Token *tok) {
+    for (Scope *sc = scope; sc; sc = sc->next) {
+        for (TagScope *ts = sc->tags; ts; ts = ts->next) {
+            if (ts->len == tok->len && memcmp(ts->name, tok->loc, (size_t)tok->len) == 0)
+                return ts->ty;
+        }
+    }
+    return NULL;
+}
+
+static Type *find_tag_current(Token *tok) {
+    for (TagScope *ts = scope->tags; ts; ts = ts->next) {
+        if (ts->len == tok->len && memcmp(ts->name, tok->loc, (size_t)tok->len) == 0)
+            return ts->ty;
+    }
+    return NULL;
+}
+
+static void push_tag_scope(Token *tok, Type *ty) {
+    TagScope *ts = xcalloc(1, sizeof(TagScope));
+    ts->name = tok->loc;
+    ts->len = tok->len;
+    ts->ty = ty;
+    ts->next = scope->tags;
+    scope->tags = ts;
+}
+
+static Var *find_var(Token *tok) {
+    VarScope *vs = find_var_scope(tok);
+    return vs ? vs->var : NULL;
+}
+
+static Type *find_typedef(Token *tok) {
+    if (tok->kind != TK_IDENT)
+        return NULL;
+    VarScope *vs = find_var_scope(tok);
+    return vs ? vs->type_def : NULL;
 }
 
 static Function *find_func(const char *name) {
@@ -96,7 +145,7 @@ static Function *register_func_decl(Token *name_tok, Type *ty) {
 }
 
 static Var *new_lvar(Token *tok, Type *ty) {
-    if (find_var_current_scope(tok))
+    if (find_var_scope_current(tok))
         error_tok(tok, "redeclaration of variable");
 
     Var *v = xcalloc(1, sizeof(Var));
@@ -106,13 +155,13 @@ static Var *new_lvar(Token *tok, Type *ty) {
     v->is_local = true;
     *locals_tail = v;
     locals_tail = &v->next;
-    push_scope(v);
+    push_scope(v->name, v->len)->var = v;
     return v;
 }
 
 static Var *new_gvar(Token *tok, char *name, int len, Type *ty, bool is_static_label) {
     if (!is_static_label) {
-        if (find_var_current_scope(tok))
+        if (find_var_scope_current(tok))
             error_tok(tok, "redeclaration of global variable");
         if (find_func(name))
             error_tok(tok, "symbol '%s' already declared as function", name);
@@ -127,7 +176,7 @@ static Var *new_gvar(Token *tok, char *name, int len, Type *ty, bool is_static_l
     *globals_tail = v;
     globals_tail = &v->next;
     if (!is_static_label)
-        push_scope(v);
+        push_scope(v->name, v->len)->var = v;
     return v;
 }
 
@@ -141,7 +190,9 @@ static Var *new_string_literal(char *str, Type *ty) {
 }
 
 static bool is_typename(Token *tok) {
-    return equal(tok, "int") || equal(tok, "char") || equal(tok, "void");
+    return equal(tok, "int") || equal(tok, "char") || equal(tok, "void") ||
+           equal(tok, "struct") || equal(tok, "union") || equal(tok, "typedef") ||
+           find_typedef(tok);
 }
 
 static long get_number(Token *tok) {
@@ -204,10 +255,11 @@ static Node *new_var_node(Var *var, Token *tok) {
 }
 
 // Forward declarations for recursive descent
-static Type *declspec(Token **rest, Token *tok);
+static Type *declspec(Token **rest, Token *tok, bool *is_typedef);
 static Type *declarator(Token **rest, Token *tok, Type *ty, Token **name_tok, bool allow_abstract);
 static Type *typename_spec(Token **rest, Token *tok);
-static Node *declaration(Token **rest, Token *tok);
+static Type *struct_union_decl(Token **rest, Token *tok, TypeKind kind);
+static Node *declaration(Token **rest, Token *tok, Type *basety);
 static Node *compound_stmt(Token **rest, Token *tok);
 static Node *stmt(Token **rest, Token *tok);
 static Node *expr(Token **rest, Token *tok);
@@ -267,8 +319,18 @@ static Node *new_sub(Node *lhs, Node *rhs, Token *tok) {
     return NULL;
 }
 
-// declspec = "void" | "char" | "int"
-static Type *declspec(Token **rest, Token *tok) {
+// declspec = ("typedef" | "void" | "char" | "int" | struct-decl | union-decl | typedef-name)
+static Type *declspec(Token **rest, Token *tok, bool *is_typedef) {
+    if (is_typedef)
+        *is_typedef = false;
+
+    if (equal(tok, "typedef")) {
+        if (!is_typedef)
+            error_tok(tok, "storage class 'typedef' is not allowed here");
+        *is_typedef = true;
+        tok = tok->next;
+    }
+
     if (equal(tok, "void")) {
         *rest = tok->next;
         return ty_void;
@@ -281,8 +343,132 @@ static Type *declspec(Token **rest, Token *tok) {
         *rest = tok->next;
         return ty_int;
     }
+    if (equal(tok, "struct"))
+        return struct_union_decl(rest, tok->next, TY_STRUCT);
+    if (equal(tok, "union"))
+        return struct_union_decl(rest, tok->next, TY_UNION);
+
+    Type *td = find_typedef(tok);
+    if (td) {
+        *rest = tok->next;
+        return td;
+    }
+
     error_tok(tok, "expected type name");
     return NULL;
+}
+
+static void struct_members(Token **rest, Token *tok, Type *ty) {
+    Member head;
+    head.next = NULL;
+    Member *cur = &head;
+
+    while (!equal(tok, "}")) {
+        if (tok->kind == TK_EOF)
+            error_tok(tok, "unexpected end of file inside struct/union");
+
+        Type *basety = declspec(&tok, tok, NULL);
+        int first = 1;
+        while (!consume(&tok, tok, ";")) {
+            if (!first)
+                tok = skip(tok, ",");
+            first = 0;
+
+            Token *mname = NULL;
+            Type *mty = declarator(&tok, tok, basety, &mname, false);
+            if (mty->kind == TY_VOID || mty->size < 0)
+                error_tok(mname, "member has incomplete or void type");
+
+            for (Member *prev = head.next; prev; prev = prev->next) {
+                if (prev->name->len == mname->len &&
+                    memcmp(prev->name->loc, mname->loc, (size_t)mname->len) == 0)
+                    error_tok(mname, "duplicate member name");
+            }
+
+            Member *mem = xcalloc(1, sizeof(Member));
+            mem->ty = mty;
+            mem->name = mname;
+            cur = cur->next = mem;
+        }
+    }
+
+    *rest = tok->next;
+    ty->members = head.next;
+}
+
+static Type *struct_union_decl(Token **rest, Token *tok, TypeKind kind) {
+    Token *tag = NULL;
+    if (tok->kind == TK_IDENT) {
+        tag = tok;
+        tok = tok->next;
+    }
+
+    // Forward reference or previously declared tag: struct Foo ...
+    if (tag && !equal(tok, "{")) {
+        Type *ty = find_tag(tag);
+        if (!ty) {
+            ty = struct_type();
+            ty->kind = kind;
+            push_tag_scope(tag, ty);
+        } else if (ty->kind != kind) {
+            error_tok(tag, "tag kind mismatch (struct vs union)");
+        }
+        *rest = tok;
+        return ty;
+    }
+
+    tok = skip(tok, "{");
+
+    Type *ty = NULL;
+    if (tag) {
+        ty = find_tag_current(tag);
+        if (ty) {
+            if (ty->kind != kind)
+                error_tok(tag, "tag kind mismatch (struct vs union)");
+            if (ty->size >= 0)
+                error_tok(tag, "redefinition of struct/union");
+        }
+    }
+
+    if (!ty) {
+        ty = struct_type();
+        ty->kind = kind;
+        if (tag)
+            push_tag_scope(tag, ty);
+    }
+
+    struct_members(rest, tok, ty);
+
+    int max_align = 1;
+    if (kind == TY_STRUCT) {
+        long offset = 0;
+        for (Member *m = ty->members; m; m = m->next) {
+            int m_align = m->ty->align > 0 ? m->ty->align : 1;
+            long aligned = align_to((int)offset, m_align);
+            if (aligned < offset || aligned > INT_MAX - m->ty->size)
+                error("struct size overflow");
+            m->offset = (int)aligned;
+            offset = aligned + m->ty->size;
+            if (m_align > max_align)
+                max_align = m_align;
+        }
+        ty->align = max_align;
+        ty->size = align_to((int)offset, max_align);
+    } else {
+        int max_size = 0;
+        for (Member *m = ty->members; m; m = m->next) {
+            m->offset = 0;
+            int m_align = m->ty->align > 0 ? m->ty->align : 1;
+            if (m_align > max_align)
+                max_align = m_align;
+            if (m->ty->size > max_size)
+                max_size = m->ty->size;
+        }
+        ty->align = max_align;
+        ty->size = align_to(max_size, max_align);
+    }
+
+    return ty;
 }
 
 // func-params = ( "void" | param ("," param)* )? ")"
@@ -304,11 +490,13 @@ static Type *func_params(Token **rest, Token *tok, Type *ty) {
         if (++nparams > 6)
             error_tok(tok, "too many function parameters (max 6)");
 
-        Type *basety = declspec(&tok, tok);
+        Type *basety = declspec(&tok, tok, NULL);
         Token *param_name = NULL;
         Type *pty = declarator(&tok, tok, basety, &param_name, true);
         if (pty->kind == TY_VOID)
             error_tok(tok, "parameter cannot have void type");
+        if (pty->kind == TY_STRUCT || pty->kind == TY_UNION)
+            error_tok(tok, "passing struct/union by value is not supported yet");
         if (pty->kind == TY_ARRAY)
             pty = pointer_to(pty->base);
 
@@ -367,15 +555,31 @@ static Type *declarator(Token **rest, Token *tok, Type *ty, Token **name_tok, bo
 
 // typename = declspec abstract-declarator
 static Type *typename_spec(Token **rest, Token *tok) {
-    Type *ty = declspec(&tok, tok);
+    Type *ty = declspec(&tok, tok, NULL);
     return declarator(rest, tok, ty, NULL, true);
 }
 
-// declaration = declspec declarator ("=" assign)? ("," declarator ("=" assign)?)* ";"
-static Node *declaration(Token **rest, Token *tok) {
-    Token *start = tok;
-    Type *basety = declspec(&tok, tok);
+static Token *parse_typedef(Token *tok, Type *basety) {
+    int first = 1;
+    while (!consume(&tok, tok, ";")) {
+        if (!first)
+            tok = skip(tok, ",");
+        first = 0;
 
+        Token *name_tok = NULL;
+        Type *ty = declarator(&tok, tok, basety, &name_tok, false);
+        if (equal(tok, "="))
+            error_tok(tok, "cannot initialize a typedef");
+        if (find_var_scope_current(name_tok))
+            error_tok(name_tok, "redefinition of symbol in scope");
+        push_scope(name_tok->loc, name_tok->len)->type_def = ty;
+    }
+    return tok;
+}
+
+// declaration = declarator ("=" assign)? ("," declarator ("=" assign)?)* ";"
+static Node *declaration(Token **rest, Token *tok, Type *basety) {
+    Token *start = tok;
     Node head;
     head.next = NULL;
     Node *cur = &head;
@@ -393,6 +597,8 @@ static Node *declaration(Token **rest, Token *tok) {
             register_func_decl(name_tok, ty);
             continue;
         }
+        if (ty->size < 0)
+            error_tok(name_tok, "variable has incomplete type");
 
         Var *var = new_lvar(name_tok, ty);
 
@@ -411,7 +617,7 @@ static Node *declaration(Token **rest, Token *tok) {
     return node;
 }
 
-// compound-stmt = (declaration | stmt)* "}"
+// compound-stmt = (typedef | declaration | stmt)* "}"
 static Node *compound_stmt(Token **rest, Token *tok) {
     Token *start = tok;
     Node head;
@@ -422,10 +628,19 @@ static Node *compound_stmt(Token **rest, Token *tok) {
     while (!equal(tok, "}")) {
         if (tok->kind == TK_EOF)
             error_tok(tok, "unexpected end of file before '}'");
-        if (is_typename(tok))
-            cur = cur->next = declaration(&tok, tok);
-        else
+        if (is_typename(tok)) {
+            bool is_typedef = false;
+            Type *basety = declspec(&tok, tok, &is_typedef);
+            if (is_typedef) {
+                tok = parse_typedef(tok, basety);
+                continue;
+            }
+            if (consume(&tok, tok, ";"))
+                continue;
+            cur = cur->next = declaration(&tok, tok, basety);
+        } else {
             cur = cur->next = stmt(&tok, tok);
+        }
         add_type(cur);
     }
     leave_scope();
@@ -490,7 +705,8 @@ static Node *stmt(Token **rest, Token *tok) {
 
         enter_scope();
         if (is_typename(tok)) {
-            node->init = declaration(&tok, tok);
+            Type *basety = declspec(&tok, tok, NULL);
+            node->init = declaration(&tok, tok, basety);
         } else if (!consume(&tok, tok, ";")) {
             node->init = expr(&tok, tok);
             tok = skip(tok, ";");
@@ -659,6 +875,8 @@ static Node *unary(Token **rest, Token *tok) {
     }
     if (equal(tok, "sizeof") && equal(tok->next, "(") && is_typename(tok->next->next)) {
         Type *ty = typename_spec(&tok, tok->next->next);
+        if (ty->size < 0)
+            error_tok(tok, "sizeof applied to incomplete type");
         *rest = skip(tok, ")");
         res = new_num(ty->size, tok);
         goto done;
@@ -677,15 +895,58 @@ done:
     return res;
 }
 
-// postfix = primary ("[" expr "]")*
+static Member *get_struct_member(Type *ty, Token *tok) {
+    for (Member *m = ty->members; m; m = m->next) {
+        if (m->name->len == tok->len && memcmp(m->name->loc, tok->loc, (size_t)tok->len) == 0)
+            return m;
+    }
+    error_tok(tok, "no such member");
+    return NULL;
+}
+
+static Node *struct_ref(Node *lhs, Token *tok) {
+    add_type(lhs);
+    if (lhs->ty->kind != TY_STRUCT && lhs->ty->kind != TY_UNION)
+        error_tok(lhs->tok, "not a struct or union");
+
+    Node *node = new_unary(ND_MEMBER, lhs, tok);
+    node->member = get_struct_member(lhs->ty, tok);
+    return node;
+}
+
+// postfix = primary ("[" expr "]" | "." ident | "->" ident)*
 static Node *postfix(Token **rest, Token *tok) {
     Node *node = primary(&tok, tok);
 
-    while (equal(tok, "[")) {
-        Token *bracket = tok;
-        Node *idx = expr(&tok, tok->next);
-        tok = skip(tok, "]");
-        node = new_unary(ND_DEREF, new_add(node, idx, bracket), bracket);
+    for (;;) {
+        if (equal(tok, "[")) {
+            Token *bracket = tok;
+            Node *idx = expr(&tok, tok->next);
+            tok = skip(tok, "]");
+            node = new_unary(ND_DEREF, new_add(node, idx, bracket), bracket);
+            continue;
+        }
+
+        if (equal(tok, ".")) {
+            Token *member_tok = tok->next;
+            if (member_tok->kind != TK_IDENT)
+                error_tok(member_tok, "expected member name after '.'");
+            node = struct_ref(node, member_tok);
+            tok = member_tok->next;
+            continue;
+        }
+
+        if (equal(tok, "->")) {
+            Token *arrow = tok;
+            Token *member_tok = tok->next;
+            if (member_tok->kind != TK_IDENT)
+                error_tok(member_tok, "expected member name after '->'");
+            node = struct_ref(new_unary(ND_DEREF, node, arrow), member_tok);
+            tok = member_tok->next;
+            continue;
+        }
+
+        break;
     }
 
     *rest = tok;
@@ -779,7 +1040,7 @@ static void assign_lvar_offsets(Function *fn) {
     fn->stack_size = align_to((int)offset, 16);
 }
 
-// compound-body = (declaration | stmt)* "}"
+// compound-body = (typedef | declaration | stmt)* "}"
 static Node *compound_body(Token **rest, Token *tok, Token *start) {
     Node head;
     head.next = NULL;
@@ -788,10 +1049,19 @@ static Node *compound_body(Token **rest, Token *tok, Token *start) {
     while (!equal(tok, "}")) {
         if (tok->kind == TK_EOF)
             error_tok(tok, "unexpected end of file before '}'");
-        if (is_typename(tok))
-            cur = cur->next = declaration(&tok, tok);
-        else
+        if (is_typename(tok)) {
+            bool is_typedef = false;
+            Type *basety = declspec(&tok, tok, &is_typedef);
+            if (is_typedef) {
+                tok = parse_typedef(tok, basety);
+                continue;
+            }
+            if (consume(&tok, tok, ";"))
+                continue;
+            cur = cur->next = declaration(&tok, tok, basety);
+        } else {
             cur = cur->next = stmt(&tok, tok);
+        }
         add_type(cur);
     }
 
@@ -802,9 +1072,12 @@ static Node *compound_body(Token **rest, Token *tok, Token *start) {
 }
 
 static Function *parse_function(Token **rest, Token *tok, Token *name_tok, Type *ty) {
+    if (ty->return_ty->kind == TY_STRUCT || ty->return_ty->kind == TY_UNION)
+        error_tok(name_tok, "returning struct/union by value is not supported yet");
+
     char *name = strndup_len(name_tok->loc, name_tok->len);
-    if (find_var_current_scope(name_tok))
-        error_tok(name_tok, "symbol '%s' already declared as global variable", name);
+    if (find_var_scope_current(name_tok))
+        error_tok(name_tok, "symbol '%s' already declared as global variable or typedef", name);
 
     Function *existing = find_func(name);
     bool is_def = !consume(&tok, tok, ";");
@@ -906,6 +1179,8 @@ static void parse_global_var(Token **rest, Token *tok, Type *basety, Token *firs
             error_tok(name_tok, "global variable declared void");
         if (ty->kind == TY_FUNC)
             error_tok(name_tok, "unexpected function declarator in variable list");
+        if (ty->size < 0)
+            error_tok(name_tok, "global variable has incomplete type");
 
         char *name = strndup_len(name_tok->loc, name_tok->len);
         Var *v = new_gvar(name_tok, name, name_tok->len, ty, false);
@@ -922,7 +1197,7 @@ static void parse_global_var(Token **rest, Token *tok, Type *basety, Token *firs
     *rest = tok;
 }
 
-// program = (global-variable | function)*
+// program = (typedef | struct/union-decl | global-variable | function)*
 Program *parse(Token *tok) {
     globals = NULL;
     globals_tail = &globals;
@@ -938,7 +1213,18 @@ Program *parse(Token *tok) {
     Function *cur = &head;
 
     while (tok->kind != TK_EOF) {
-        Type *basety = declspec(&tok, tok);
+        bool is_typedef = false;
+        Type *basety = declspec(&tok, tok, &is_typedef);
+
+        if (is_typedef) {
+            tok = parse_typedef(tok, basety);
+            continue;
+        }
+
+        // Standalone struct/union tag definition (e.g. struct S { int x; };)
+        if (consume(&tok, tok, ";"))
+            continue;
+
         Token *name_tok = NULL;
         Type *ty = declarator(&tok, tok, basety, &name_tok, false);
 
