@@ -121,7 +121,8 @@ static bool is_ident2(unsigned char c) {
 static bool is_keyword(Token *tok) {
     static const char *const kw[] = {
         "return", "if", "else", "while", "for", "int", "char", "void",
-        "sizeof", "struct", "union", "typedef",
+        "sizeof", "struct", "union", "typedef", "enum",
+        "switch", "case", "default", "break", "continue",
     };
     for (size_t i = 0; i < sizeof(kw) / sizeof(*kw); i++) {
         if (equal(tok, (char *)kw[i]))
@@ -233,11 +234,14 @@ static Token *read_char_literal(Token *cur, char *start) {
 }
 
 static int read_punct(const char *p) {
-    if (startswith(p, "==") || startswith(p, "!=") ||
-        startswith(p, "<=") || startswith(p, ">=") ||
-        startswith(p, "->"))
-        return 2;
-    if (strchr("+-*/()<>=;{},&[].", *p))
+    static const char *const ops2[] = {
+        "==", "!=", "<=", ">=", "->", "++", "--", "&&", "||", "+=", "-=", "*=", "/=",
+    };
+    for (size_t i = 0; i < sizeof(ops2) / sizeof(*ops2); i++) {
+        if (startswith(p, ops2[i]))
+            return 2;
+    }
+    if (strchr("+-*/()<>=;{},&[].!?:", *p))
         return 1;
     return 0;
 }

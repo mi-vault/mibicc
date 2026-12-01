@@ -109,6 +109,71 @@ static void gen_expr(Node *node, FILE *out) {
         fprintf(out, "  push %%rax\n");
         return;
 
+    case ND_NOT:
+        gen_expr(node->lhs, out);
+        fprintf(out, "  pop %%rax\n");
+        fprintf(out, "  cmp $0, %%rax\n");
+        fprintf(out, "  sete %%al\n");
+        fprintf(out, "  movzb %%al, %%rax\n");
+        fprintf(out, "  push %%rax\n");
+        return;
+
+    case ND_LOGAND: {
+        int seq = label_seq++;
+        gen_expr(node->lhs, out);
+        fprintf(out, "  pop %%rax\n");
+        fprintf(out, "  cmp $0, %%rax\n");
+        fprintf(out, "  je .L.false.%d\n", seq);
+        gen_expr(node->rhs, out);
+        fprintf(out, "  pop %%rax\n");
+        fprintf(out, "  cmp $0, %%rax\n");
+        fprintf(out, "  je .L.false.%d\n", seq);
+        fprintf(out, "  push $1\n");
+        fprintf(out, "  jmp .L.end.%d\n", seq);
+        fprintf(out, ".L.false.%d:\n", seq);
+        fprintf(out, "  push $0\n");
+        fprintf(out, ".L.end.%d:\n", seq);
+        return;
+    }
+
+    case ND_LOGOR: {
+        int seq = label_seq++;
+        gen_expr(node->lhs, out);
+        fprintf(out, "  pop %%rax\n");
+        fprintf(out, "  cmp $0, %%rax\n");
+        fprintf(out, "  jne .L.true.%d\n", seq);
+        gen_expr(node->rhs, out);
+        fprintf(out, "  pop %%rax\n");
+        fprintf(out, "  cmp $0, %%rax\n");
+        fprintf(out, "  jne .L.true.%d\n", seq);
+        fprintf(out, "  push $0\n");
+        fprintf(out, "  jmp .L.end.%d\n", seq);
+        fprintf(out, ".L.true.%d:\n", seq);
+        fprintf(out, "  push $1\n");
+        fprintf(out, ".L.end.%d:\n", seq);
+        return;
+    }
+
+    case ND_COND: {
+        int seq = label_seq++;
+        gen_expr(node->cond, out);
+        fprintf(out, "  pop %%rax\n");
+        fprintf(out, "  cmp $0, %%rax\n");
+        fprintf(out, "  je .L.else.%d\n", seq);
+        gen_expr(node->then, out);
+        fprintf(out, "  jmp .L.end.%d\n", seq);
+        fprintf(out, ".L.else.%d:\n", seq);
+        gen_expr(node->els, out);
+        fprintf(out, ".L.end.%d:\n", seq);
+        return;
+    }
+
+    case ND_COMMA:
+        gen_expr(node->lhs, out);
+        fprintf(out, "  pop %%rax\n");
+        gen_expr(node->rhs, out);
+        return;
+
     case ND_ADDR:
         gen_addr(node->lhs, out);
         return;
@@ -267,15 +332,14 @@ static void gen_stmt(Node *node, FILE *out) {
     }
 
     case ND_WHILE: {
-        int seq = label_seq++;
-        fprintf(out, ".L.begin.%d:\n", seq);
+        fprintf(out, "%s:\n", node->cont_label);
         gen_expr(node->cond, out);
         fprintf(out, "  pop %%rax\n");
         fprintf(out, "  cmp $0, %%rax\n");
-        fprintf(out, "  je .L.end.%d\n", seq);
+        fprintf(out, "  je %s\n", node->brk_label);
         gen_stmt(node->then, out);
-        fprintf(out, "  jmp .L.begin.%d\n", seq);
-        fprintf(out, ".L.end.%d:\n", seq);
+        fprintf(out, "  jmp %s\n", node->cont_label);
+        fprintf(out, "%s:\n", node->brk_label);
         return;
     }
 
@@ -294,17 +358,43 @@ static void gen_stmt(Node *node, FILE *out) {
             gen_expr(node->cond, out);
             fprintf(out, "  pop %%rax\n");
             fprintf(out, "  cmp $0, %%rax\n");
-            fprintf(out, "  je .L.end.%d\n", seq);
+            fprintf(out, "  je %s\n", node->brk_label);
         }
         gen_stmt(node->then, out);
+        fprintf(out, "%s:\n", node->cont_label);
         if (node->inc) {
             gen_expr(node->inc, out);
             fprintf(out, "  pop %%rax\n");
         }
         fprintf(out, "  jmp .L.begin.%d\n", seq);
-        fprintf(out, ".L.end.%d:\n", seq);
+        fprintf(out, "%s:\n", node->brk_label);
         return;
     }
+
+    case ND_SWITCH:
+        gen_expr(node->cond, out);
+        fprintf(out, "  pop %%rax\n");
+        for (Node *n = node->case_next; n; n = n->case_next) {
+            fprintf(out, "  mov $%ld, %%rdi\n", n->val);
+            fprintf(out, "  cmp %%rdi, %%rax\n");
+            fprintf(out, "  je %s\n", n->label);
+        }
+        if (node->default_case)
+            fprintf(out, "  jmp %s\n", node->default_case->label);
+        else
+            fprintf(out, "  jmp %s\n", node->brk_label);
+        gen_stmt(node->then, out);
+        fprintf(out, "%s:\n", node->brk_label);
+        return;
+
+    case ND_CASE:
+        fprintf(out, "%s:\n", node->label);
+        gen_stmt(node->lhs, out);
+        return;
+
+    case ND_GOTO:
+        fprintf(out, "  jmp %s\n", node->label);
+        return;
 
     default:
         error("unknown statement kind");

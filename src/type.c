@@ -105,9 +105,25 @@ static void add_type_depth(Node *node, int depth) {
     case ND_NE:
     case ND_LT:
     case ND_LE:
-        if (node->lhs->ty->kind == TY_VOID || node->rhs->ty->kind == TY_VOID)
-            error_tok(node->tok, "invalid void operand in comparison");
+    case ND_NOT:
+    case ND_LOGAND:
+    case ND_LOGOR:
+        if (node->lhs->ty->kind == TY_VOID || (node->rhs && node->rhs->ty->kind == TY_VOID))
+            error_tok(node->tok, "invalid void operand in logical/comparison op");
         node->ty = ty_int;
+        return;
+
+    case ND_COND:
+        if (node->then->ty->kind == TY_VOID || node->els->ty->kind == TY_VOID)
+            node->ty = ty_void;
+        else if (node->then->ty->kind == TY_ARRAY)
+            node->ty = pointer_to(node->then->ty->base);
+        else
+            node->ty = node->then->ty;
+        return;
+
+    case ND_COMMA:
+        node->ty = node->rhs->ty;
         return;
 
     case ND_NUM:

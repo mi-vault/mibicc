@@ -359,3 +359,20 @@ Step 16 adds `struct`, `union`, member access (`.` and `->`), aggregate struct/u
 ### Member Access & Aggregate Copy Codegen:
 - `a.x` lowers to `ND_MEMBER` (`gen_addr()` adds `member->offset` to the base address), and `p->x` desugars cleanly to `(*p).x`.
 - `load()` leaves aggregate types (`TY_ARRAY`, `TY_STRUCT`, `TY_UNION`) as addresses on the stack, and `store()` uses `rep movsb` to copy struct/union values byte-for-byte on assignment.
+
+---
+
+## 16. Logical Operators, Jump Control Flow, `enum`, and Compound Assignment
+
+Step 17 adds the remaining core C operators and control-flow statements needed before preprocessor/self-hosting: `!`, `&&`, `||`, `?:`, `,`, `+=`/`-=`/`*=`/`/=`, prefix/postfix `++`/`--`, `switch`/`case`/`default`, `break`/`continue`, and `enum`.
+
+### Short-Circuit Logical Operators (`&&`, `||`):
+- `&&` and `||` branch immediately after evaluating `lhs` when the result is already determined (`0` for `&&`, non-zero for `||`), preventing unsafe evaluation of `rhs` in guards like `if (p && *p)`.
+
+### `switch`/`case`/`default`, `break`, and `continue`:
+- `while` and `for` save and restore both `brk_label` and `cont_label`; in `for` loops, `cont_label` sits directly before the `inc` expression so `continue;` runs the loop update cleanly.
+- `switch` saves only `brk_label` and `current_switch` without touching `cont_label`, so `continue;` inside a `switch` targets the enclosing loop while `break;` exits the `switch`.
+- `case` validates compile-time constant expressions via `const_expr()` and rejects duplicate case values or multiple `default:` labels.
+
+### Single-Evaluation Compound Assignment (`to_assign`):
+- Compound assignments (`+=`, `-=`, `*=`, `/=`) and `++`/`--` lower through `to_assign()`, storing `&lhs` in a hidden local temporary pointer so expressions with side effects like `a[i++] += 10` evaluate `lhs` exactly once while preserving pointer scaling and `char` store widths.

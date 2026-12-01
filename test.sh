@@ -551,4 +551,66 @@ assert_error "struct S { int a; }; struct S { int a; }; int main(void) { return 
 assert_error "struct S { int a; }; union S x; int main(void) { return 0; }"
 assert_error "typedef int T = 5; int main(void) { return 0; }"
 
+# Logical operators, ternary, comma, compound assignment, and ++/-- (Step 17)
+assert_main 1  "return !0;"
+assert_main 0  "return !1;"
+assert_main 0  "return !42;"
+assert_main 1  "return !!42;"
+assert_main 1  "return 1 && 2;"
+assert_main 0  "return 1 && 0;"
+assert_main 0  "return 0 && 1;"
+assert_main 1  "return 0 || 2;"
+assert_main 0  "return 0 || 0;"
+assert_main 0  "int x = 0; if (0 && (x = 1)) return 99; return x;"
+assert_main 0  "int x = 0; if (1 || (x = 1)) return x; return 99;"
+assert_main 42 "int *p = 0; if (p && *p) return 1; return 42;"
+
+assert_main 10 "return 1 ? 10 : 20;"
+assert_main 20 "return 0 ? 10 : 20;"
+assert_main 2  "return 0 ? 1 : 1 ? 2 : 3;"
+assert_main 3  "return (1, 2, 3);"
+
+assert_main 15 "int i = 10; i += 5; return i;"
+assert_main 5  "int i = 10; i -= 5; return i;"
+assert_main 50 "int i = 10; i *= 5; return i;"
+assert_main 2  "int i = 10; i /= 5; return i;"
+assert_main 30 "int a[3]; a[0] = 1; a[1] = 20; a[2] = 3; int i = 1; a[i++] += 10; return a[1] + (i == 2 ? 0 : 99);"
+assert_main 99 "char *p = \"abc\"; p += 2; return *p;"
+assert_main 15 "char c = 10; c += 5; return c;"
+
+assert_main 6  "int i = 5; return ++i;"
+assert_main 5  "int i = 5; return i++;"
+assert_main 6  "int i = 5; i++; return i;"
+assert_main 4  "int i = 5; return --i;"
+assert_main 5  "int i = 5; return i--;"
+assert_main 4  "int i = 5; i--; return i;"
+assert_main 97 "char *p = \"abc\"; return *p++;"
+assert_main 98 "char *p = \"abc\"; p++; return *p;"
+assert_main 11 "int x = 10; int *p = &x; (*p)++; return x;"
+
+# break, continue, switch, case, default, and enum
+assert_main 3  "int i = 0; for (; i < 10; i++) { if (i == 3) break; } return i;"
+assert_main 4  "int i = 0; while (i < 10) { i++; if (i == 4) break; } return i;"
+assert_main 25 "int s = 0; for (int i = 0; i < 10; i++) { if (i / 2 * 2 == i) continue; s += i; } return s;"
+assert_main 18 "int i = 0, s = 0; while (i < 6) { i++; if (i == 3) continue; s += i; } return s;"
+assert_main 6  "int x = 2, y = 0; switch (x) { case 1: y = 10; break; case 2: y = 6; break; default: y = 99; } return y;"
+assert_main 30 "int x = 1, y = 0; switch (x) { case 1: y += 10; case 2: y += 20; break; case 3: y += 40; } return y;"
+assert_main 99 "int x = 50, y = 0; switch (x) { case 1: y = 1; break; default: y = 99; } return y;"
+assert_main 12 "int x = -1, y = 0; switch (x) { case -1: y = 12; break; case 1 + 2: y = 3; break; } return y;"
+assert_main 8  "int s = 0; for (int i = 0; i < 5; i++) { switch (i) { case 2: continue; default: s += i; } } return s;"
+
+assert_main 11 "enum { E_A, E_B = 10, E_C, }; return E_A + E_C;"
+assert_main 20 "enum Kind { K_ONE = 1, K_TWO }; enum Kind k = K_TWO; switch (k) { case K_ONE: return 10; case K_TWO: return 20; } return 0;"
+
+# Step 17 error checks
+assert_error "int main(void) { break; return 0; }"
+assert_error "int main(void) { continue; return 0; }"
+assert_error "int main(void) { case 1: return 0; }"
+assert_error "int main(void) { default: return 0; }"
+assert_error "int main(void) { switch (1) { case 1: break; case 1: break; } return 0; }"
+assert_error "int main(void) { switch (1) { default: break; default: break; } return 0; }"
+assert_error "int main(void) { int x = 1; switch (1) { case x: break; } return 0; }"
+assert_error "int main(void) { enum { A, A }; return 0; }"
+assert_error "int main(void) { enum { A }; A = 5; return 0; }"
+
 echo OK

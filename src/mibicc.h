@@ -124,6 +124,11 @@ typedef enum {
     ND_LT,        // <
     ND_LE,        // <=
     ND_NEG,       // Unary -
+    ND_NOT,       // ! (logical negation)
+    ND_LOGAND,    // &&
+    ND_LOGOR,     // ||
+    ND_COND,      // ?:
+    ND_COMMA,     // ,
     ND_ASSIGN,    // =
     ND_VAR,       // Variable reference
     ND_NUM,       // Integer literal
@@ -131,6 +136,9 @@ typedef enum {
     ND_IF,        // if statement
     ND_WHILE,     // while statement
     ND_FOR,       // for statement
+    ND_SWITCH,    // switch statement
+    ND_CASE,      // case / default label
+    ND_GOTO,      // break / continue jump
     ND_BLOCK,     // { ... } block or empty statement
     ND_EXPR_STMT, // Expression statement
     ND_FUNCALL,   // Function call
@@ -146,7 +154,7 @@ struct Node {
     Token *tok; // Representative source token for diagnostics
     Node *lhs;
     Node *rhs;
-    long val;       // ND_NUM value
+    long val;       // ND_NUM / ND_CASE value
     Var *var;       // ND_VAR variable
     Member *member; // ND_MEMBER field
 
@@ -156,6 +164,13 @@ struct Node {
     Node *els;
     Node *init;
     Node *inc;
+
+    // Labels and switch-case
+    char *brk_label;
+    char *cont_label;
+    char *label;
+    Node *case_next;
+    Node *default_case;
 
     // Compound statement
     Node *body;

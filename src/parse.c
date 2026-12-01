@@ -9,6 +9,8 @@ struct VarScope {
     int len;
     Var *var;
     Type *type_def;
+    bool has_enum;
+    long enum_val;
 };
 
 typedef struct TagScope TagScope;
@@ -35,6 +37,10 @@ static Scope *scope;
 static Function *functions;
 static int parse_depth;
 static int str_seq;
+static int label_id;
+static char *brk_label;
+static char *cont_label;
+static Node *current_switch;
 
 static void enter_depth(Token *tok) {
     if (++parse_depth > 256)
@@ -43,6 +49,12 @@ static void enter_depth(Token *tok) {
 
 static void leave_depth(void) {
     parse_depth--;
+}
+
+static char *new_unique_label(const char *prefix) {
+    char buf[64];
+    int len = snprintf(buf, sizeof(buf), ".L.%s.%d", prefix, label_id++);
+    return strndup_len(buf, len);
 }
 
 static void enter_scope(void) {
@@ -109,11 +121,6 @@ static void push_tag_scope(Token *tok, Type *ty) {
     scope->tags = ts;
 }
 
-static Var *find_var(Token *tok) {
-    VarScope *vs = find_var_scope(tok);
-    return vs ? vs->var : NULL;
-}
-
 static Type *find_typedef(Token *tok) {
     if (tok->kind != TK_IDENT)
         return NULL;
@@ -144,17 +151,22 @@ static Function *register_func_decl(Token *name_tok, Type *ty) {
     return fn;
 }
 
-static Var *new_lvar(Token *tok, Type *ty) {
-    if (find_var_scope_current(tok))
-        error_tok(tok, "redeclaration of variable");
-
+static Var *new_anon_lvar(Type *ty) {
     Var *v = xcalloc(1, sizeof(Var));
-    v->name = tok->loc;
-    v->len = tok->len;
     v->ty = ty;
     v->is_local = true;
     *locals_tail = v;
     locals_tail = &v->next;
+    return v;
+}
+
+static Var *new_lvar(Token *tok, Type *ty) {
+    if (find_var_scope_current(tok))
+        error_tok(tok, "redeclaration of variable");
+
+    Var *v = new_anon_lvar(ty);
+    v->name = tok->loc;
+    v->len = tok->len;
     push_scope(v->name, v->len)->var = v;
     return v;
 }
@@ -191,14 +203,8 @@ static Var *new_string_literal(char *str, Type *ty) {
 
 static bool is_typename(Token *tok) {
     return equal(tok, "int") || equal(tok, "char") || equal(tok, "void") ||
-           equal(tok, "struct") || equal(tok, "union") || equal(tok, "typedef") ||
-           find_typedef(tok);
-}
-
-static long get_number(Token *tok) {
-    if (tok->kind != TK_NUM)
-        error_tok(tok, "expected a number");
-    return tok->val;
+           equal(tok, "struct") || equal(tok, "union") || equal(tok, "enum") ||
+           equal(tok, "typedef") || find_typedef(tok);
 }
 
 // Node constructors
@@ -216,6 +222,12 @@ static Node *new_num(long val, Token *tok) {
 }
 
 static Node *new_unary(NodeKind kind, Node *expr, Token *tok) {
+    if (expr->kind == ND_NUM) {
+        if (kind == ND_NEG && expr->val != LONG_MIN)
+            return new_num(-expr->val, tok);
+        if (kind == ND_NOT)
+            return new_num(!expr->val, tok);
+    }
     Node *node = new_node(kind, tok);
     node->lhs = expr;
     return node;
@@ -227,18 +239,18 @@ static Node *new_binary(NodeKind kind, Node *lhs, Node *rhs, Token *tok) {
         unsigned long a = (unsigned long)lhs->val;
         unsigned long b = (unsigned long)rhs->val;
         switch (kind) {
-        case ND_ADD:
-            return new_num((long)(a + b), tok);
-        case ND_SUB:
-            return new_num((long)(a - b), tok);
-        case ND_MUL:
-            return new_num((long)(a * b), tok);
+        case ND_ADD: return new_num((long)(a + b), tok);
+        case ND_SUB: return new_num((long)(a - b), tok);
+        case ND_MUL: return new_num((long)(a * b), tok);
         case ND_DIV:
             if (rhs->val != 0 && !(lhs->val == LONG_MIN && rhs->val == -1))
                 return new_num(lhs->val / rhs->val, tok);
             break;
-        default:
-            break;
+        case ND_EQ: return new_num(lhs->val == rhs->val, tok);
+        case ND_NE: return new_num(lhs->val != rhs->val, tok);
+        case ND_LT: return new_num(lhs->val < rhs->val, tok);
+        case ND_LE: return new_num(lhs->val <= rhs->val, tok);
+        default: break;
         }
     }
 
@@ -259,11 +271,15 @@ static Type *declspec(Token **rest, Token *tok, bool *is_typedef);
 static Type *declarator(Token **rest, Token *tok, Type *ty, Token **name_tok, bool allow_abstract);
 static Type *typename_spec(Token **rest, Token *tok);
 static Type *struct_union_decl(Token **rest, Token *tok, TypeKind kind);
+static Type *enum_specifier(Token **rest, Token *tok);
 static Node *declaration(Token **rest, Token *tok, Type *basety);
 static Node *compound_stmt(Token **rest, Token *tok);
 static Node *stmt(Token **rest, Token *tok);
 static Node *expr(Token **rest, Token *tok);
 static Node *assign(Token **rest, Token *tok);
+static Node *conditional(Token **rest, Token *tok);
+static Node *logor(Token **rest, Token *tok);
+static Node *logand(Token **rest, Token *tok);
 static Node *equality(Token **rest, Token *tok);
 static Node *relational(Token **rest, Token *tok);
 static Node *add(Token **rest, Token *tok);
@@ -271,6 +287,13 @@ static Node *mul(Token **rest, Token *tok);
 static Node *unary(Token **rest, Token *tok);
 static Node *postfix(Token **rest, Token *tok);
 static Node *primary(Token **rest, Token *tok);
+
+static long const_expr(Token **rest, Token *tok) {
+    Node *node = conditional(rest, tok);
+    if (node->kind != ND_NUM)
+        error_tok(node->tok, "expected constant integer expression");
+    return node->val;
+}
 
 static Node *new_add(Node *lhs, Node *rhs, Token *tok) {
     add_type(lhs);
@@ -319,7 +342,35 @@ static Node *new_sub(Node *lhs, Node *rhs, Token *tok) {
     return NULL;
 }
 
-// declspec = ("typedef" | "void" | "char" | "int" | struct-decl | union-decl | typedef-name)
+// Rewrites `lhs op= rhs` into `(tmp = &lhs, *tmp = *tmp op rhs)` so lhs evaluates once
+static Node *to_assign(Node *lhs, Node *rhs, NodeKind op, Token *tok) {
+    add_type(lhs);
+    if (lhs->ty->kind == TY_ARRAY || lhs->ty->kind == TY_STRUCT || lhs->ty->kind == TY_UNION)
+        error_tok(tok, "invalid lvalue for compound assignment");
+
+    Var *var = new_anon_lvar(pointer_to(lhs->ty));
+    Node *addr = new_binary(ND_ASSIGN, new_var_node(var, tok), new_unary(ND_ADDR, lhs, tok), tok);
+    Node *deref1 = new_unary(ND_DEREF, new_var_node(var, tok), tok);
+    Node *deref2 = new_unary(ND_DEREF, new_var_node(var, tok), tok);
+
+    Node *val;
+    if (op == ND_ADD)
+        val = new_add(deref2, rhs, tok);
+    else if (op == ND_SUB)
+        val = new_sub(deref2, rhs, tok);
+    else
+        val = new_binary(op, deref2, rhs, tok);
+
+    Node *assign_node = new_binary(ND_ASSIGN, deref1, val, tok);
+    return new_binary(ND_COMMA, addr, assign_node, tok);
+}
+
+static Node *new_inc_dec(Node *node, int addend, Token *tok) {
+    Node *inc = to_assign(node, new_num(addend, tok), ND_ADD, tok);
+    return new_sub(inc, new_num(addend, tok), tok);
+}
+
+// declspec = ("typedef" | "void" | "char" | "int" | struct-decl | union-decl | enum-specifier | typedef-name)
 static Type *declspec(Token **rest, Token *tok, bool *is_typedef) {
     if (is_typedef)
         *is_typedef = false;
@@ -347,6 +398,8 @@ static Type *declspec(Token **rest, Token *tok, bool *is_typedef) {
         return struct_union_decl(rest, tok->next, TY_STRUCT);
     if (equal(tok, "union"))
         return struct_union_decl(rest, tok->next, TY_UNION);
+    if (equal(tok, "enum"))
+        return enum_specifier(rest, tok->next);
 
     Type *td = find_typedef(tok);
     if (td) {
@@ -356,6 +409,59 @@ static Type *declspec(Token **rest, Token *tok, bool *is_typedef) {
 
     error_tok(tok, "expected type name");
     return NULL;
+}
+
+static Type *enum_specifier(Token **rest, Token *tok) {
+    Token *tag = NULL;
+    if (tok->kind == TK_IDENT) {
+        tag = tok;
+        tok = tok->next;
+    }
+
+    if (tag && !equal(tok, "{")) {
+        Type *ty = find_tag(tag);
+        if (!ty)
+            error_tok(tag, "unknown enum type");
+        if (ty->kind != TY_INT)
+            error_tok(tag, "tag is not an enum");
+        *rest = tok;
+        return ty;
+    }
+
+    tok = skip(tok, "{");
+    if (tag) {
+        if (find_tag_current(tag))
+            error_tok(tag, "redefinition of enum tag");
+        push_tag_scope(tag, ty_int);
+    }
+
+    long val = 0;
+    int first = 1;
+    while (!consume(rest, tok, "}")) {
+        if (!first) {
+            tok = skip(tok, ",");
+            if (consume(rest, tok, "}"))
+                break;
+        }
+        first = 0;
+
+        if (tok->kind != TK_IDENT)
+            error_tok(tok, "expected enumerator name");
+        Token *name = tok;
+        tok = tok->next;
+
+        if (consume(&tok, tok, "="))
+            val = const_expr(&tok, tok);
+
+        if (find_var_scope_current(name))
+            error_tok(name, "redeclaration of enumerator");
+
+        VarScope *vs = push_scope(name->loc, name->len);
+        vs->has_enum = true;
+        vs->enum_val = val++;
+    }
+
+    return ty_int;
 }
 
 static void struct_members(Token **rest, Token *tok, Type *ty) {
@@ -511,18 +617,18 @@ static Type *func_params(Token **rest, Token *tok, Type *ty) {
     return fty;
 }
 
-// type-suffix = "(" func-params | "[" num "]" type-suffix | e
+// type-suffix = "(" func-params | "[" const-expr "]" type-suffix | e
 static Type *type_suffix(Token **rest, Token *tok, Type *ty) {
     if (equal(tok, "("))
         return func_params(rest, tok->next, ty);
 
     if (equal(tok, "[")) {
         enter_depth(tok);
-        Token *num_tok = tok->next;
-        long sz = get_number(num_tok);
+        Token *sz_tok = tok->next;
+        long sz = const_expr(&tok, sz_tok);
         if (sz <= 0)
-            error_tok(num_tok, "array size must be positive");
-        tok = skip(num_tok->next, "]");
+            error_tok(sz_tok, "array size must be positive");
+        tok = skip(tok, "]");
         ty = type_suffix(rest, tok, ty);
         leave_depth();
         return array_of(ty, (int)sz);
@@ -655,6 +761,11 @@ static Node *compound_stmt(Token **rest, Token *tok) {
 //      | "if" "(" expr ")" stmt ("else" stmt)?
 //      | "while" "(" expr ")" stmt
 //      | "for" "(" (declaration | expr? ";") expr? ";" expr? ")" stmt
+//      | "switch" "(" expr ")" stmt
+//      | "case" const-expr ":" stmt
+//      | "default" ":" stmt
+//      | "break" ";"
+//      | "continue" ";"
 //      | "{" compound-stmt
 //      | ";"
 //      | expr ";"
@@ -693,7 +804,16 @@ static Node *stmt(Token **rest, Token *tok) {
         tok = skip(tok->next, "(");
         node->cond = expr(&tok, tok);
         tok = skip(tok, ")");
+
+        char *saved_brk = brk_label;
+        char *saved_cont = cont_label;
+        brk_label = node->brk_label = new_unique_label("brk");
+        cont_label = node->cont_label = new_unique_label("cont");
+
         node->then = stmt(&tok, tok);
+
+        brk_label = saved_brk;
+        cont_label = saved_cont;
         *rest = tok;
         res = node;
         goto done;
@@ -722,9 +842,93 @@ static Node *stmt(Token **rest, Token *tok) {
             tok = skip(tok, ")");
         }
 
+        char *saved_brk = brk_label;
+        char *saved_cont = cont_label;
+        brk_label = node->brk_label = new_unique_label("brk");
+        cont_label = node->cont_label = new_unique_label("cont");
+
         node->then = stmt(&tok, tok);
+
+        brk_label = saved_brk;
+        cont_label = saved_cont;
         leave_scope();
         *rest = tok;
+        res = node;
+        goto done;
+    }
+
+    if (equal(tok, "switch")) {
+        Node *node = new_node(ND_SWITCH, tok);
+        tok = skip(tok->next, "(");
+        node->cond = expr(&tok, tok);
+        tok = skip(tok, ")");
+
+        Node *saved_sw = current_switch;
+        char *saved_brk = brk_label;
+        current_switch = node;
+        brk_label = node->brk_label = new_unique_label("brk");
+
+        node->then = stmt(&tok, tok);
+
+        current_switch = saved_sw;
+        brk_label = saved_brk;
+        *rest = tok;
+        res = node;
+        goto done;
+    }
+
+    if (equal(tok, "case")) {
+        if (!current_switch)
+            error_tok(tok, "stray case");
+
+        long val = const_expr(&tok, tok->next);
+        for (Node *c = current_switch->case_next; c; c = c->case_next) {
+            if (c->val == val)
+                error_tok(tok, "duplicate case value");
+        }
+
+        Node *node = new_node(ND_CASE, tok);
+        tok = skip(tok, ":");
+        node->val = val;
+        node->label = new_unique_label("case");
+        node->case_next = current_switch->case_next;
+        current_switch->case_next = node;
+        node->lhs = stmt(rest, tok);
+        res = node;
+        goto done;
+    }
+
+    if (equal(tok, "default")) {
+        if (!current_switch)
+            error_tok(tok, "stray default");
+        if (current_switch->default_case)
+            error_tok(tok, "multiple default labels in switch");
+
+        Node *node = new_node(ND_CASE, tok);
+        tok = skip(tok->next, ":");
+        node->label = new_unique_label("default");
+        current_switch->default_case = node;
+        node->lhs = stmt(rest, tok);
+        res = node;
+        goto done;
+    }
+
+    if (equal(tok, "break")) {
+        if (!brk_label)
+            error_tok(tok, "stray break");
+        Node *node = new_node(ND_GOTO, tok);
+        node->label = brk_label;
+        *rest = skip(tok->next, ";");
+        res = node;
+        goto done;
+    }
+
+    if (equal(tok, "continue")) {
+        if (!cont_label)
+            error_tok(tok, "stray continue");
+        Node *node = new_node(ND_GOTO, tok);
+        node->label = cont_label;
+        *rest = skip(tok->next, ";");
         res = node;
         goto done;
     }
@@ -749,21 +953,75 @@ done:
     return res;
 }
 
-// expr = assign
+// expr = assign ("," assign)*
 static Node *expr(Token **rest, Token *tok) {
     enter_depth(tok);
-    Node *node = assign(rest, tok);
+    Node *node = assign(&tok, tok);
+    while (equal(tok, ",")) {
+        Token *comma = tok;
+        node = new_binary(ND_COMMA, node, assign(&tok, tok->next), comma);
+    }
     leave_depth();
+    *rest = tok;
     return node;
 }
 
-// assign = equality ("=" assign)?
+// assign = conditional (("=" | "+=" | "-=" | "*=" | "/=") assign)?
 static Node *assign(Token **rest, Token *tok) {
     enter_depth(tok);
-    Node *node = equality(&tok, tok);
-    if (equal(tok, "="))
+    Node *node = conditional(&tok, tok);
+
+    if (equal(tok, "=")) {
         node = new_binary(ND_ASSIGN, node, assign(&tok, tok->next), tok);
+    } else if (equal(tok, "+=")) {
+        node = to_assign(node, assign(&tok, tok->next), ND_ADD, tok);
+    } else if (equal(tok, "-=")) {
+        node = to_assign(node, assign(&tok, tok->next), ND_SUB, tok);
+    } else if (equal(tok, "*=")) {
+        node = to_assign(node, assign(&tok, tok->next), ND_MUL, tok);
+    } else if (equal(tok, "/=")) {
+        node = to_assign(node, assign(&tok, tok->next), ND_DIV, tok);
+    }
+
     leave_depth();
+    *rest = tok;
+    return node;
+}
+
+// conditional = logor ("?" expr ":" conditional)?
+static Node *conditional(Token **rest, Token *tok) {
+    Node *cond = logor(&tok, tok);
+    if (!equal(tok, "?")) {
+        *rest = tok;
+        return cond;
+    }
+
+    Node *node = new_node(ND_COND, tok);
+    node->cond = cond;
+    node->then = expr(&tok, tok->next);
+    tok = skip(tok, ":");
+    node->els = conditional(rest, tok);
+    return node;
+}
+
+// logor = logand ("||" logand)*
+static Node *logor(Token **rest, Token *tok) {
+    Node *node = logand(&tok, tok);
+    while (equal(tok, "||")) {
+        Token *op = tok;
+        node = new_binary(ND_LOGOR, node, logand(&tok, tok->next), op);
+    }
+    *rest = tok;
+    return node;
+}
+
+// logand = equality ("&&" equality)*
+static Node *logand(Token **rest, Token *tok) {
+    Node *node = equality(&tok, tok);
+    while (equal(tok, "&&")) {
+        Token *op = tok;
+        node = new_binary(ND_LOGAND, node, equality(&tok, tok->next), op);
+    }
     *rest = tok;
     return node;
 }
@@ -852,7 +1110,7 @@ static Node *mul(Token **rest, Token *tok) {
     }
 }
 
-// unary = ("+" | "-" | "&" | "*" | "sizeof") unary | postfix
+// unary = ("+" | "-" | "!" | "&" | "*" | "++" | "--" | "sizeof") unary | postfix
 static Node *unary(Token **rest, Token *tok) {
     enter_depth(tok);
     Node *res = NULL;
@@ -865,12 +1123,24 @@ static Node *unary(Token **rest, Token *tok) {
         res = new_unary(ND_NEG, unary(rest, tok->next), tok);
         goto done;
     }
+    if (equal(tok, "!")) {
+        res = new_unary(ND_NOT, unary(rest, tok->next), tok);
+        goto done;
+    }
     if (equal(tok, "&")) {
         res = new_unary(ND_ADDR, unary(rest, tok->next), tok);
         goto done;
     }
     if (equal(tok, "*")) {
         res = new_unary(ND_DEREF, unary(rest, tok->next), tok);
+        goto done;
+    }
+    if (equal(tok, "++")) {
+        res = to_assign(unary(rest, tok->next), new_num(1, tok), ND_ADD, tok);
+        goto done;
+    }
+    if (equal(tok, "--")) {
+        res = to_assign(unary(rest, tok->next), new_num(1, tok), ND_SUB, tok);
         goto done;
     }
     if (equal(tok, "sizeof") && equal(tok->next, "(") && is_typename(tok->next->next)) {
@@ -914,7 +1184,7 @@ static Node *struct_ref(Node *lhs, Token *tok) {
     return node;
 }
 
-// postfix = primary ("[" expr "]" | "." ident | "->" ident)*
+// postfix = primary ("[" expr "]" | "." ident | "->" ident | "++" | "--")*
 static Node *postfix(Token **rest, Token *tok) {
     Node *node = primary(&tok, tok);
 
@@ -943,6 +1213,18 @@ static Node *postfix(Token **rest, Token *tok) {
                 error_tok(member_tok, "expected member name after '->'");
             node = struct_ref(new_unary(ND_DEREF, node, arrow), member_tok);
             tok = member_tok->next;
+            continue;
+        }
+
+        if (equal(tok, "++")) {
+            node = new_inc_dec(node, 1, tok);
+            tok = tok->next;
+            continue;
+        }
+
+        if (equal(tok, "--")) {
+            node = new_inc_dec(node, -1, tok);
+            tok = tok->next;
             continue;
         }
 
@@ -990,11 +1272,15 @@ static Node *primary(Token **rest, Token *tok) {
         if (equal(tok->next, "("))
             return funcall(rest, tok);
 
-        Var *var = find_var(tok);
-        if (!var)
+        VarScope *vs = find_var_scope(tok);
+        if (vs && vs->has_enum) {
+            *rest = tok->next;
+            return new_num(vs->enum_val, tok);
+        }
+        if (!vs || !vs->var)
             error_tok(tok, "undefined variable");
         *rest = tok->next;
-        return new_var_node(var, tok);
+        return new_var_node(vs->var, tok);
     }
 
     if (tok->kind == TK_STR) {
@@ -1077,7 +1363,7 @@ static Function *parse_function(Token **rest, Token *tok, Token *name_tok, Type 
 
     char *name = strndup_len(name_tok->loc, name_tok->len);
     if (find_var_scope_current(name_tok))
-        error_tok(name_tok, "symbol '%s' already declared as global variable or typedef", name);
+        error_tok(name_tok, "symbol '%s' already declared in file scope", name);
 
     Function *existing = find_func(name);
     bool is_def = !consume(&tok, tok, ";");
@@ -1197,13 +1483,17 @@ static void parse_global_var(Token **rest, Token *tok, Type *basety, Token *firs
     *rest = tok;
 }
 
-// program = (typedef | struct/union-decl | global-variable | function)*
+// program = (typedef | tag/enum-decl | global-variable | function)*
 Program *parse(Token *tok) {
     globals = NULL;
     globals_tail = &globals;
     functions = NULL;
     parse_depth = 0;
     str_seq = 0;
+    label_id = 0;
+    brk_label = NULL;
+    cont_label = NULL;
+    current_switch = NULL;
 
     // Persistent file-level scope at the base of the scope stack
     scope = xcalloc(1, sizeof(Scope));
@@ -1221,7 +1511,7 @@ Program *parse(Token *tok) {
             continue;
         }
 
-        // Standalone struct/union tag definition (e.g. struct S { int x; };)
+        // Standalone struct/union/enum declaration
         if (consume(&tok, tok, ";"))
             continue;
 
