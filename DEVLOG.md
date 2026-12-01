@@ -376,3 +376,12 @@ Step 17 adds the remaining core C operators and control-flow statements needed b
 
 ### Single-Evaluation Compound Assignment (`to_assign`):
 - Compound assignments (`+=`, `-=`, `*=`, `/=`) and `++`/`--` lower through `to_assign()`, storing `&lhs` in a hidden local temporary pointer so expressions with side effects like `a[i++] += 10` evaluate `lhs` exactly once while preserving pointer scaling and `char` store widths.
+
+---
+
+## 17. Client-Side GUI Inspector
+
+Added a zero-dependency, 100% client-side GUI (`site/` bundled into `dist/index.html` via `scripts/build-site.mjs`) inspired by the clean instrument layout of Data Craft Nexus (`#0D1626` ground, `#172438` cards, 1px `#25344E` hairlines, 6-slot compiler readout strip).
+
+- `site/js/compiler.js` mirrors `mibicc`'s four C stages (`tokenize -> parse -> type -> codegen`) with zero DOM dependencies so it runs identically in browsers and Node.js.
+- `site/js/app.js` provides live C99 editing, `.c` file dropzone, preset examples, a live CLI command mirror, and 4 output panes: Assembly, Tokens, AST, and `%rbp` Stack & ABI Map.

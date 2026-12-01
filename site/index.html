@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>mibicc — C99 Compiler &amp; Live Inspector</title>
+<meta name="theme-color" content="#0D1626">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&family=Instrument+Serif:ital@0;1&family=JetBrains+Mono:wght@300;400;500;700&family=Mrs+Saint+Delafield&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<div class="wrap">
+  <header class="masthead">
+    <div id="product-name">
+      MIBICC
+      <span class="sub">C99 COMPILER</span>
+    </div>
+    <nav class="nav">
+      <button class="navlink on" data-view="instrument">Compile C</button>
+      <button class="navlink" data-view="how">How it works</button>
+      <button class="navlink" data-view="reference">ABI &amp; Reference</button>
+    </nav>
+    <a href="https://github.com/mi-vault/mibicc" target="_blank" class="sig-link">
+      <span class="sig">by mi-vault</span>
+    </a>
+  </header>
+
+  <div class="view on" id="view-instrument">
+    <section class="hero">
+      <h1 class="hero-lede">Every C program compiles to <em>registers</em>.</h1>
+      <p class="hero-sub">
+        Write C99 or drop a <code>.c</code> file. Inspect tokens, typed AST nodes, stack-frame offsets,
+        and x86-64 assembly for both Linux System V and Windows x64 ABIs. Runs 100% in your browser,
+        or run the exact native binary from the CLI.
+      </p>
+      <div class="readout" id="readout"></div>
+    </section>
+
+    <section class="intake">
+      <div class="drop" id="drop" tabindex="0" role="button" aria-label="Open a C source file">
+        <p><b>Drop a .c file here</b>, or click to choose one (stays in your browser)</p>
+        <input type="file" id="file" accept=".c,.h,.txt" hidden>
+      </div>
+      <div class="presets-row" id="presets">
+        <span class="presets-label">Examples:</span>
+      </div>
+    </section>
+
+    <section class="controls">
+      <div class="target-group">
+        <button class="opt-btn on" data-target="linux">--target=linux (System V)</button>
+        <button class="opt-btn" data-target="windows">--target=windows (Win64)</button>
+        <button class="action-btn" id="compile-btn">Compile (Ctrl+Enter)</button>
+      </div>
+      <div class="cli-mirror">
+        <code id="cli-cmd"></code>
+        <button class="copy-btn" id="copy-cli">Copy CLI</button>
+      </div>
+    </section>
+
+    <section class="workbench">
+      <div class="pane pane-left">
+        <div class="pane-head">
+          <span>source.c</span>
+          <span>C99 subset</span>
+        </div>
+        <textarea id="code-editor" spellcheck="false" aria-label="C source code editor"></textarea>
+      </div>
+      <div class="pane">
+        <div class="pane-head">
+          <div class="pane-tabs">
+            <button class="ptab on" data-pane="asm">Assembly</button>
+            <button class="ptab" data-pane="tok">Tokens</button>
+            <button class="ptab" data-pane="ast">AST</button>
+            <button class="ptab" data-pane="stack">Stack &amp; ABI</button>
+          </div>
+          <button class="copy-btn" id="copy-asm">Copy .s</button>
+        </div>
+        <div class="out-panel on" id="out-asm"></div>
+        <div class="out-panel" id="out-tok"></div>
+        <div class="out-panel" id="out-ast"></div>
+        <div class="out-panel" id="out-stack"></div>
+      </div>
+    </section>
+  </div>
+
+  <div class="view" id="view-how">
+    <section class="section-block">
+      <h2>Five bite-sized stages</h2>
+      <p style="color:var(--dim);max-width:66ch">
+        Every stage reads the previous stage's output and passes a simple data structure forward.
+        No magic: each module in <code>src/</code> owns one job.
+      </p>
+      <table class="data-table">
+        <thead>
+          <tr><th>Step</th><th>Module</th><th>Input</th><th>Output</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><b>1</b></td><td><code>src/tokenize.c</code></td><td>Raw C characters</td><td>Linked list of <code>Token</code> slices, comments stripped, escapes decoded</td></tr>
+          <tr><td><b>2</b></td><td><code>src/parse.c</code></td><td>Token stream</td><td>Typed functions &amp; globals with recursive-descent <code>Node</code> AST</td></tr>
+          <tr><td><b>3</b></td><td><code>src/type.c</code></td><td>Untyped AST</td><td>Types attached bottom-up (<code>char</code>, <code>int</code>, pointers, arrays, structs)</td></tr>
+          <tr><td><b>4</b></td><td><code>src/codegen.c</code></td><td>Typed AST</td><td>x86-64 assembly (<code>.data</code> + stack-machine <code>.text</code>)</td></tr>
+          <tr><td><b>5</b></td><td><code>gcc / as</code> (CLI)</td><td><code>out.s</code></td><td>Native Linux ELF or Windows PE executable</td></tr>
+        </tbody>
+      </table>
+    </section>
+  </div>
+
+  <div class="view" id="view-reference">
+    <section class="section-block">
+      <h2>Dual-ABI Calling Conventions</h2>
+      <table class="data-table">
+        <thead>
+          <tr><th>Rule</th><th>Linux (System V AMD64)</th><th>Windows (Microsoft x64)</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><b>Integer / Pointer Args 1..4</b></td><td><code>%rdi, %rsi, %rdx, %rcx</code></td><td><code>%rcx, %rdx, %r8, %r9</code></td></tr>
+          <tr><td><b>Args 5..6</b></td><td><code>%r8, %r9</code></td><td>Stack <code>32(%rsp), 40(%rsp)</code> (callee <code>48(%rbp), 56(%rbp)</code>)</td></tr>
+          <tr><td><b>Shadow Space</b></td><td>None</td><td>32 bytes reserved by caller above return address</td></tr>
+          <tr><td><b>Stack Alignment</b></td><td>16-byte aligned before <code>call</code></td><td>16-byte aligned before <code>call</code></td></tr>
+          <tr><td><b>Return Value</b></td><td><code>%rax</code></td><td><code>%rax</code></td></tr>
+        </tbody>
+      </table>
+    </section>
+  </div>
+
+  <footer class="foot">
+    <span>mibicc · dependency-free C99 compiler + client-side inspector</span>
+    <span><a href="https://github.com/mi-vault/mibicc" target="_blank">github.com/mi-vault/mibicc</a></span>
+  </footer>
+</div>
+<script type="module" src="js/app.js"></script>
+</body>
+</html>
