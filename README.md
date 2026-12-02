@@ -99,6 +99,24 @@ make
 make test
 ```
 
+## PowerShell Quick Runner (Windows + WSL)
+
+To compile and run C code directly from PowerShell in one command (using `mibicc` + `gcc` inside WSL):
+
+```powershell
+# Quick one-liner (auto-wraps statements inside main if omitted)
+.\mibicc.ps1 -e 'printf("hello %d\n", 20 + 22); return 0;'
+
+# Compile and run a .c file
+.\mibicc.ps1 program.c
+
+# Interactive mode (type C code, press Enter on an empty line to run)
+.\mibicc.ps1
+
+# Inspect generated assembly instead of running
+.\mibicc.ps1 -Target windows -Asm -e 'int add(int a, int b) { return a + b; }'
+```
+
 ## License
 
 MIT
