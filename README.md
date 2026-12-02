@@ -99,17 +99,6 @@ make
 make test
 ```
 
-## Live GUI
-
-`mibicc` includes a 100% client-side web inspector in `site/` (bundled into a single standalone [`dist/index.html`](dist/index.html) that works straight from disk with zero server or npm dependencies).
-
-```bash
-# Rebuild dist/index.html after editing site/ (requires Node.js)
-node scripts/build-site.mjs
-```
-
-Open `dist/index.html` in any browser to write C99 (or drop a `.c` file) and inspect tokens, typed AST nodes, stack-frame offsets, CLI flags, and Linux/Windows x64 assembly side by side.
-
 ## License
 
 MIT
