@@ -29,13 +29,20 @@ struct Token {
     int len;         // Slice length in bytes
     struct Type *ty; // Used if TK_STR
     char *str;       // Decoded string contents including trailing '\0' if TK_STR
+    bool at_bol;     // True if this token is at beginning of line
+    bool has_space;  // True if this token follows a space character
+    char *filename;  // Source file name for diagnostics
+    char *file_input;// Source buffer start for diagnostics
 };
 
 // Type system
 typedef enum {
     TY_VOID,
+    TY_BOOL,
     TY_CHAR,
+    TY_SHORT,
     TY_INT,
+    TY_LONG,
     TY_PTR,
     TY_ARRAY,
     TY_STRUCT,
@@ -50,6 +57,7 @@ struct Type {
     TypeKind kind;
     int size;      // sizeof() value in bytes (-1 for incomplete struct/union)
     int align;     // Alignment in bytes
+    bool is_unsigned;
     Type *base;    // Pointed-to / element type
 
     // Array
@@ -145,6 +153,7 @@ typedef enum {
     ND_ADDR,      // Unary &
     ND_DEREF,     // Unary *
     ND_MEMBER,    // . (struct/union member access)
+    ND_CAST,      // Type cast (type)expr
 } NodeKind;
 
 typedef struct Node Node;
@@ -186,8 +195,15 @@ struct Node {
 // Shared compiler state
 extern TargetOS target_os;
 extern Type *ty_void;
+extern Type *ty_bool;
 extern Type *ty_char;
+extern Type *ty_short;
 extern Type *ty_int;
+extern Type *ty_long;
+extern Type *ty_uchar;
+extern Type *ty_ushort;
+extern Type *ty_uint;
+extern Type *ty_ulong;
 
 // tokenize.c
 void error(char *fmt, ...);
@@ -199,6 +215,10 @@ bool equal(Token *tok, char *op);
 bool consume(Token **rest, Token *tok, char *op);
 Token *skip(Token *tok, char *op);
 Token *tokenize(char *filename, char *input);
+Token *tokenize_file(const char *path);
+
+// preprocess.c
+Token *preprocess(Token *tok);
 
 // type.c
 bool is_integer(Type *ty);

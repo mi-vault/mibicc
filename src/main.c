@@ -54,6 +54,11 @@ static char *read_file(const char *path) {
     return buf;
 }
 
+Token *tokenize_file(const char *path) {
+    char *source = read_file(path);
+    return tokenize((char *)path, source);
+}
+
 static FILE *open_output(const char *path) {
     if (!path || strcmp(path, "-") == 0)
         return stdout;
@@ -142,6 +147,7 @@ int main(int argc, char **argv) {
     char *source = opt_e ? strndup_len(opt_e, (int)strlen(opt_e)) : read_file(input_path);
 
     Token *tok = tokenize(filename, source);
+    tok = preprocess(tok);
     Program *prog = parse(tok);
 
     FILE *out = open_output(opt_o);

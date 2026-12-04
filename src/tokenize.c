@@ -19,9 +19,9 @@ void error(char *fmt, ...) {
 }
 
 // Prints a Clang-style source diagnostic pointing to loc with file/line/caret
-static void verror_at(char *loc, char *fmt, va_list ap) {
+static void verror_at_buf(const char *filename, const char *input, char *loc, char *fmt, va_list ap) {
     char *line = loc;
-    while (current_input < line && line[-1] != '\n')
+    while (input < line && line[-1] != '\n')
         line--;
 
     char *end = loc;
@@ -31,12 +31,12 @@ static void verror_at(char *loc, char *fmt, va_list ap) {
         end--;
 
     int line_no = 1;
-    for (char *p = current_input; p < line; p++) {
+    for (const char *p = input; p < line; p++) {
         if (*p == '\n')
             line_no++;
     }
 
-    int indent = fprintf(stderr, "%s:%d: ", current_filename, line_no);
+    int indent = fprintf(stderr, "%s:%d: ", filename, line_no);
     fprintf(stderr, "%.*s\n", (int)(end - line), line);
 
     int pos = (int)(loc - line) + indent;
@@ -49,7 +49,7 @@ static void verror_at(char *loc, char *fmt, va_list ap) {
 void error_at(char *loc, char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
-    verror_at(loc, fmt, ap);
+    verror_at_buf(current_filename, current_input, loc, fmt, ap);
     va_end(ap);
     exit(1);
 }
@@ -57,7 +57,9 @@ void error_at(char *loc, char *fmt, ...) {
 void error_tok(Token *tok, char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
-    verror_at(tok->loc, fmt, ap);
+    const char *fname = tok->filename ? tok->filename : current_filename;
+    const char *finput = tok->file_input ? tok->file_input : current_input;
+    verror_at_buf(fname, finput, tok->loc, fmt, ap);
     va_end(ap);
     exit(1);
 }
@@ -106,6 +108,8 @@ static Token *new_token(TokenKind kind, Token *cur, char *loc, int len) {
     tok->kind = kind;
     tok->loc = loc;
     tok->len = len;
+    tok->filename = current_filename;
+    tok->file_input = current_input;
     cur->next = tok;
     return tok;
 }
@@ -120,7 +124,8 @@ static bool is_ident2(unsigned char c) {
 
 static bool is_keyword(Token *tok) {
     static const char *const kw[] = {
-        "return", "if", "else", "while", "for", "int", "char", "void",
+        "return", "if", "else", "while", "for", "int", "char", "short", "long",
+        "signed", "unsigned", "_Bool", "void",
         "sizeof", "struct", "union", "typedef", "enum",
         "switch", "case", "default", "break", "continue",
     };
@@ -234,6 +239,8 @@ static Token *read_char_literal(Token *cur, char *start) {
 }
 
 static int read_punct(const char *p) {
+    if (startswith(p, "..."))
+        return 3;
     static const char *const ops2[] = {
         "==", "!=", "<=", ">=", "->", "++", "--", "&&", "||", "+=", "-=", "*=", "/=",
     };
@@ -241,7 +248,7 @@ static int read_punct(const char *p) {
         if (startswith(p, ops2[i]))
             return 2;
     }
-    if (strchr("+-*/()<>=;{},&[].!?:", *p))
+    if (strchr("+-*/()<>=;{},&[].!?:#", *p))
         return 1;
     return 0;
 }
@@ -254,6 +261,8 @@ Token *tokenize(char *filename, char *input) {
     Token head;
     head.next = NULL;
     Token *cur = &head;
+    bool at_bol = true;
+    bool has_space = false;
 
     while (*p) {
         // Line comments
@@ -261,6 +270,7 @@ Token *tokenize(char *filename, char *input) {
             p += 2;
             while (*p && *p != '\n')
                 p++;
+            has_space = true;
             continue;
         }
 
@@ -270,18 +280,32 @@ Token *tokenize(char *filename, char *input) {
             if (!q)
                 error_at(p, "unclosed block comment");
             p = q + 2;
+            has_space = true;
+            continue;
+        }
+
+        // Newline
+        if (*p == '\n') {
+            p++;
+            at_bol = true;
+            has_space = false;
             continue;
         }
 
         // Whitespace
         if (isspace((unsigned char)*p)) {
             p++;
+            has_space = true;
             continue;
         }
 
         // String literal
         if (*p == '"') {
             cur = read_string_literal(cur, p);
+            cur->at_bol = at_bol;
+            cur->has_space = has_space;
+            at_bol = false;
+            has_space = false;
             p += cur->len;
             continue;
         }
@@ -289,6 +313,10 @@ Token *tokenize(char *filename, char *input) {
         // Character literal
         if (*p == '\'') {
             cur = read_char_literal(cur, p);
+            cur->at_bol = at_bol;
+            cur->has_space = has_space;
+            at_bol = false;
+            has_space = false;
             p += cur->len;
             continue;
         }
@@ -304,6 +332,10 @@ Token *tokenize(char *filename, char *input) {
                 error_at(p, "invalid suffix on integer constant");
             cur = new_token(TK_NUM, cur, q, (int)(p - q));
             cur->val = val;
+            cur->at_bol = at_bol;
+            cur->has_space = has_space;
+            at_bol = false;
+            has_space = false;
             continue;
         }
 
@@ -315,6 +347,10 @@ Token *tokenize(char *filename, char *input) {
             cur = new_token(TK_IDENT, cur, q, (int)(p - q));
             if (is_keyword(cur))
                 cur->kind = TK_RESERVED;
+            cur->at_bol = at_bol;
+            cur->has_space = has_space;
+            at_bol = false;
+            has_space = false;
             continue;
         }
 
@@ -322,6 +358,10 @@ Token *tokenize(char *filename, char *input) {
         int punct_len = read_punct(p);
         if (punct_len > 0) {
             cur = new_token(TK_RESERVED, cur, p, punct_len);
+            cur->at_bol = at_bol;
+            cur->has_space = has_space;
+            at_bol = false;
+            has_space = false;
             p += punct_len;
             continue;
         }
@@ -330,5 +370,6 @@ Token *tokenize(char *filename, char *input) {
     }
 
     new_token(TK_EOF, cur, p, 0);
+    cur->next->at_bol = at_bol;
     return head.next;
 }

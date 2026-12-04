@@ -9,7 +9,7 @@ A tiny C99 compiler written in C, targeting both x86-64 Linux (System V AMD64 AB
 
 `mibicc` is an educational, dependency-free C compiler designed to be clean, readable, and incrementally verifiable. Unlike many hobby compilers that are hardcoded to the Linux System V ABI, `mibicc` supports target selection for both Linux and Windows environments.
 
-Detailed architectural decisions, edge cases, and learnings are documented in the [Lab Notebook](DEVLOG.md).
+Detailed architectural decisions, edge cases, and learnings are documented in the [Lab Notebook](DEVLOG.md). For a beginner-friendly walkthrough of how tokens, ASTs, memory, and assembly work together inside `mibicc`, see [How `mibicc` Works](HOW_IT_WORKS.md).
 
 ## Architecture
 
@@ -18,6 +18,9 @@ Detailed architectural decisions, edge cases, and learnings are documented in th
         │
         ▼
    [ tokenize.c ]  (Lexing, comments, multi-line caret diagnostics)
+        │
+        ▼
+   [ preprocess.c ] (#include, #define macros, #if/#ifdef conditionals)
         │
         ▼
    [ parse.c ]     (Recursive descent AST, lexical scopes, function defs)
@@ -38,7 +41,7 @@ Detailed architectural decisions, edge cases, and learnings are documented in th
 ## Features
 
 - **Dependency-Free**: Pure C99 using only standard headers (`stdio.h`, `stdlib.h`, `string.h`, `ctype.h`, `errno.h`, `limits.h`).
-- **Modular Codebase**: Split cleanly across `src/mibicc.h`, `tokenize.c`, `parse.c`, `type.c`, `codegen.c`, and `main.c`.
+- **Modular Codebase**: Split cleanly across `src/mibicc.h`, `tokenize.c`, `preprocess.c`, `parse.c`, `type.c`, `codegen.c`, and `main.c`.
 - **Full C Function Definitions & Calls**: Recursive functions, `void`, forward declarations, pointer returns, and up to 6 parameters on both Linux and Windows ABIs.
 - **Lexical Block Scoping**: Nested `{ ... }` shadowing and loop-scoped `for (int i = 0; ...)` variables.
 - **File & CLI Input**: Compile `.c` files (`./mibicc file.c -o out.s`), `stdin` (`-`), or inline snippets (`-e "..."`).
@@ -85,7 +88,8 @@ echo $?  # Outputs the evaluated result
 - [x] **Step 15:** Global variables, `char` type, and string literals
 - [x] **Step 16:** Structs, unions, and typedefs
 - [x] **Step 17:** Logical operators (`!`, `&&`, `||`), `switch`/`break`/`continue`, `enum`, `++`/`--`, `+=`, `?:`
-- [ ] **Step 18:** Preprocessor, casts, integer widths, and self-hosting
+- [x] **Step 18a:** Preprocessor (`#include`, `#define`, `#if`/`#ifdef`), explicit casts, and integer widths (`_Bool`, `short`, `long`, `unsigned`)
+- [ ] **Step 18b:** Self-hosting (`mibicc` compiling `mibicc`)
 
 ## Building and Testing
 

@@ -376,3 +376,18 @@ Step 17 adds the remaining core C operators and control-flow statements needed b
 
 ### Single-Evaluation Compound Assignment (`to_assign`):
 - Compound assignments (`+=`, `-=`, `*=`, `/=`) and `++`/`--` lower through `to_assign()`, storing `&lhs` in a hidden local temporary pointer so expressions with side effects like `a[i++] += 10` evaluate `lhs` exactly once while preserving pointer scaling and `char` store widths.
+
+---
+
+## 17. Integer Widths, Explicit Casts, and Preprocessor
+
+Step 18a adds C99 integer widths (`_Bool`, `short`, `long`, `signed`, `unsigned`), explicit casts `(type)expr`, variadic `...` parameter syntax in declarations, and a token-level C preprocessor (`src/preprocess.c`).
+
+### Integer Widths & Explicit Casts:
+- `declspec()` now uses a specifier bitmask so multi-keyword types (`unsigned char`, `unsigned short`, `long int`, `unsigned long`, `_Bool`) compose cleanly in any order.
+- `cast()` sits between `mul()` and `unary()` (`(type)expr`), producing `ND_CAST` nodes that truncate or sign/zero-extend `%rax` via `movsbq`/`movzbq`/`movswq`/`movzwq` and normalize `_Bool` values to `0` or `1`.
+- `load()`, `store()`, and `store_params()` handle 1-byte (`_Bool`, `char`), 2-byte (`short`), and 8-byte (`int`, `long`, pointer) widths, while `ND_DIV`, `ND_LT`, and `ND_LE` select unsigned `div`/`setb`/`setbe` when operands are unsigned.
+
+### Token-Level Preprocessor (`src/preprocess.c`):
+- `tokenize()` tracks `at_bol`, `has_space`, `filename`, and `file_input` on every token so preprocessor directives work cleanly and error carets point to the exact included file and line.
+- Supports `#define` (object-like and function-like macros with `HideSet` recursion prevention), `#undef`, `#ifdef`/`#ifndef`/`#if`/`#elif`/`#else`/`#endif` with `defined(...)` constant expression evaluation, `#include "local.h"`, and built-in C99 standard headers (`<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stddef.h>`, `<limits.h>`).

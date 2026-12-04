@@ -613,4 +613,53 @@ assert_error "int main(void) { int x = 1; switch (1) { case x: break; } return 0
 assert_error "int main(void) { enum { A, A }; return 0; }"
 assert_error "int main(void) { enum { A }; A = 5; return 0; }"
 
+# Step 18: Integer widths, casts, and preprocessor
+assert_main 2   "return sizeof(short);"
+assert_main 8   "return sizeof(long);"
+assert_main 1   "return sizeof(_Bool);"
+assert_main 255 "return (unsigned char)-1;"
+assert_main 1   "return (char)257;"
+assert_main 1   "_Bool b = 42; return b;"
+assert_main 0   "_Bool b = 0; return b;"
+assert_main 1   "short s = -1; unsigned short us = (unsigned short)s; return us == 65535;"
+assert_main 42  "long x = 40; int y = 2; return (int)(x + y);"
+assert_main 1   "unsigned int a = -1; return a > 1;"
+assert_main 98  'char *p = "abc"; void *vp = p; return *((char *)vp + 1);'
+
+assert 42 "#define ANS 42
+int main(void) { return ANS; }"
+assert 15 "#define ADD(a, b) ((a) + (b))
+int main(void) { return ADD(7, 8); }"
+assert 10 "#define X 10
+#undef X
+#define X 10
+int main(void) { return X; }"
+assert 1 "#ifdef __linux__
+int main(void) { return 1; }
+#else
+int main(void) { return 2; }
+#endif"
+assert 3 "#define A 1
+#if defined(B)
+int main(void) { return 1; }
+#elif A == 1
+int main(void) { return 3; }
+#else
+int main(void) { return 4; }
+#endif"
+assert 1 "#include <stdbool.h>
+#include <stddef.h>
+int main(void) { bool ok = true; void *p = NULL; size_t sz = sizeof(int); return ok && p == 0 && sz == 8; }"
+assert 3 "#include <stdio.h>
+#include <string.h>
+int main(void) { return (int)strlen(\"abc\"); }"
+
+assert_error "#if 1
+int main(void) { return 0; }"
+assert_error "#else
+int main(void) { return 0; }
+#endif"
+assert_error "#unknown_directive
+int main(void) { return 0; }"
+
 echo OK

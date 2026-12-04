@@ -1,16 +1,32 @@
 #include "mibicc.h"
 #include <limits.h>
 
-static Type ty_void_obj = {.kind = TY_VOID, .size = 1, .align = 1};
-static Type ty_char_obj = {.kind = TY_CHAR, .size = 1, .align = 1};
-static Type ty_int_obj  = {.kind = TY_INT,  .size = 8, .align = 8};
+static Type ty_void_obj   = {.kind = TY_VOID,  .size = 1, .align = 1};
+static Type ty_bool_obj   = {.kind = TY_BOOL,  .size = 1, .align = 1, .is_unsigned = true};
+static Type ty_char_obj   = {.kind = TY_CHAR,  .size = 1, .align = 1};
+static Type ty_short_obj  = {.kind = TY_SHORT, .size = 2, .align = 2};
+static Type ty_int_obj    = {.kind = TY_INT,   .size = 8, .align = 8};
+static Type ty_long_obj   = {.kind = TY_LONG,  .size = 8, .align = 8};
 
-Type *ty_void = &ty_void_obj;
-Type *ty_char = &ty_char_obj;
-Type *ty_int  = &ty_int_obj;
+static Type ty_uchar_obj  = {.kind = TY_CHAR,  .size = 1, .align = 1, .is_unsigned = true};
+static Type ty_ushort_obj = {.kind = TY_SHORT, .size = 2, .align = 2, .is_unsigned = true};
+static Type ty_uint_obj   = {.kind = TY_INT,   .size = 8, .align = 8, .is_unsigned = true};
+static Type ty_ulong_obj  = {.kind = TY_LONG,  .size = 8, .align = 8, .is_unsigned = true};
+
+Type *ty_void   = &ty_void_obj;
+Type *ty_bool   = &ty_bool_obj;
+Type *ty_char   = &ty_char_obj;
+Type *ty_short  = &ty_short_obj;
+Type *ty_int    = &ty_int_obj;
+Type *ty_long   = &ty_long_obj;
+Type *ty_uchar  = &ty_uchar_obj;
+Type *ty_ushort = &ty_ushort_obj;
+Type *ty_uint   = &ty_uint_obj;
+Type *ty_ulong  = &ty_ulong_obj;
 
 bool is_integer(Type *ty) {
-    return ty->kind == TY_CHAR || ty->kind == TY_INT;
+    return ty->kind == TY_BOOL || ty->kind == TY_CHAR || ty->kind == TY_SHORT ||
+           ty->kind == TY_INT  || ty->kind == TY_LONG;
 }
 
 Type *copy_type(Type *ty) {
@@ -86,12 +102,31 @@ static void add_type_depth(Node *node, int depth) {
     case ND_SUB:
     case ND_MUL:
     case ND_DIV:
-    case ND_NEG:
+    case ND_NEG: {
         if (node->lhs->ty->kind == TY_VOID || (node->rhs && node->rhs->ty->kind == TY_VOID))
             error_tok(node->tok, "invalid void operand");
-        // Integer promotion: char promotes to int in arithmetic
-        node->ty = (node->lhs->ty->kind == TY_CHAR) ? ty_int : node->lhs->ty;
+        Type *lhs_ty = node->lhs->ty;
+        if (lhs_ty->kind == TY_BOOL || lhs_ty->kind == TY_CHAR || lhs_ty->kind == TY_SHORT)
+            lhs_ty = ty_int;
+        if (node->rhs) {
+            Type *rhs_ty = node->rhs->ty;
+            if (rhs_ty->kind == TY_BOOL || rhs_ty->kind == TY_CHAR || rhs_ty->kind == TY_SHORT)
+                rhs_ty = ty_int;
+            if (lhs_ty->kind == TY_PTR || lhs_ty->kind == TY_ARRAY) {
+                node->ty = lhs_ty;
+                return;
+            }
+            bool is_unsigned = lhs_ty->is_unsigned || rhs_ty->is_unsigned;
+            if (lhs_ty->kind == TY_LONG || rhs_ty->kind == TY_LONG) {
+                node->ty = is_unsigned ? ty_ulong : ty_long;
+                return;
+            }
+            node->ty = is_unsigned ? ty_uint : ty_int;
+            return;
+        }
+        node->ty = lhs_ty;
         return;
+    }
 
     case ND_ASSIGN:
         if (node->lhs->ty->kind == TY_ARRAY)

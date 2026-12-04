@@ -4,8 +4,10 @@ static int label_seq = 0;
 static Function *current_fn;
 
 static const char *argreg8_linux[]  = {"%dil", "%sil", "%dl", "%cl", "%r8b", "%r9b"};
+static const char *argreg16_linux[] = {"%di", "%si", "%dx", "%cx", "%r8w", "%r9w"};
 static const char *argreg64_linux[] = {"%rdi", "%rsi", "%rdx", "%rcx", "%r8", "%r9"};
 static const char *argreg8_win[]    = {"%cl", "%dl", "%r8b", "%r9b"};
+static const char *argreg16_win[]   = {"%cx", "%dx", "%r8w", "%r9w"};
 static const char *argreg64_win[]   = {"%rcx", "%rdx", "%r8", "%r9"};
 
 int align_to(int n, int align) {
@@ -46,7 +48,9 @@ static void load(Type *ty, FILE *out) {
 
     fprintf(out, "  pop %%rax\n");
     if (ty->size == 1)
-        fprintf(out, "  movsbq (%%rax), %%rax\n");
+        fprintf(out, "  %s (%%rax), %%rax\n", ty->is_unsigned ? "movzbq" : "movsbq");
+    else if (ty->size == 2)
+        fprintf(out, "  %s (%%rax), %%rax\n", ty->is_unsigned ? "movzwq" : "movswq");
     else
         fprintf(out, "  mov (%%rax), %%rax\n");
     fprintf(out, "  push %%rax\n");
@@ -65,13 +69,45 @@ static void store(Type *ty, FILE *out) {
 
     fprintf(out, "  pop %%rdi\n");
     fprintf(out, "  pop %%rax\n");
-    if (ty->size == 1) {
+    if (ty->kind == TY_BOOL) {
+        fprintf(out, "  cmp $0, %%rdi\n");
+        fprintf(out, "  setne %%dil\n");
+        fprintf(out, "  movzbq %%dil, %%rdi\n");
         fprintf(out, "  mov %%dil, (%%rax)\n");
-        fprintf(out, "  movsbq %%dil, %%rdi\n");
+    } else if (ty->size == 1) {
+        fprintf(out, "  mov %%dil, (%%rax)\n");
+        fprintf(out, "  %s %%dil, %%rdi\n", ty->is_unsigned ? "movzbq" : "movsbq");
+    } else if (ty->size == 2) {
+        fprintf(out, "  mov %%di, (%%rax)\n");
+        fprintf(out, "  %s %%di, %%rdi\n", ty->is_unsigned ? "movzwq" : "movswq");
     } else {
         fprintf(out, "  mov %%rdi, (%%rax)\n");
     }
     fprintf(out, "  push %%rdi\n");
+}
+
+static void emit_cast(Type *to, FILE *out) {
+    if (to->kind == TY_VOID)
+        return;
+
+    if (to->kind == TY_BOOL) {
+        fprintf(out, "  pop %%rax\n");
+        fprintf(out, "  cmp $0, %%rax\n");
+        fprintf(out, "  setne %%al\n");
+        fprintf(out, "  movzbq %%al, %%rax\n");
+        fprintf(out, "  push %%rax\n");
+        return;
+    }
+
+    if (to->size == 1) {
+        fprintf(out, "  pop %%rax\n");
+        fprintf(out, "  %s %%al, %%rax\n", to->is_unsigned ? "movzbq" : "movsbq");
+        fprintf(out, "  push %%rax\n");
+    } else if (to->size == 2) {
+        fprintf(out, "  pop %%rax\n");
+        fprintf(out, "  %s %%ax, %%rax\n", to->is_unsigned ? "movzwq" : "movswq");
+        fprintf(out, "  push %%rax\n");
+    }
 }
 
 static void emit_win_call(Node *node, int alloc_bytes, FILE *out) {
@@ -183,6 +219,11 @@ static void gen_expr(Node *node, FILE *out) {
         load(node->ty, out);
         return;
 
+    case ND_CAST:
+        gen_expr(node->lhs, out);
+        emit_cast(node->ty, out);
+        return;
+
     case ND_FUNCALL: {
         for (int i = 0; i < node->nargs; i++)
             gen_expr(node->args[i], out);
@@ -258,8 +299,13 @@ static void gen_expr(Node *node, FILE *out) {
         fprintf(out, "  imul %%rdi, %%rax\n");
         break;
     case ND_DIV:
-        fprintf(out, "  cqo\n");
-        fprintf(out, "  idiv %%rdi\n");
+        if (node->ty->is_unsigned) {
+            fprintf(out, "  xor %%rdx, %%rdx\n");
+            fprintf(out, "  div %%rdi\n");
+        } else {
+            fprintf(out, "  cqo\n");
+            fprintf(out, "  idiv %%rdi\n");
+        }
         break;
     case ND_EQ:
         fprintf(out, "  cmp %%rdi, %%rax\n");
@@ -273,12 +319,12 @@ static void gen_expr(Node *node, FILE *out) {
         break;
     case ND_LT:
         fprintf(out, "  cmp %%rdi, %%rax\n");
-        fprintf(out, "  setl %%al\n");
+        fprintf(out, "  %s %%al\n", (node->lhs->ty->is_unsigned || node->rhs->ty->is_unsigned) ? "setb" : "setl");
         fprintf(out, "  movzb %%al, %%rax\n");
         break;
     case ND_LE:
         fprintf(out, "  cmp %%rdi, %%rax\n");
-        fprintf(out, "  setle %%al\n");
+        fprintf(out, "  %s %%al\n", (node->lhs->ty->is_unsigned || node->rhs->ty->is_unsigned) ? "setbe" : "setle");
         fprintf(out, "  movzb %%al, %%rax\n");
         break;
     default:
@@ -404,20 +450,26 @@ static void gen_stmt(Node *node, FILE *out) {
 static void store_params(Function *fn, FILE *out) {
     for (int i = 0; i < fn->nparams; i++) {
         Var *param = fn->params[i];
-        bool is_byte = (param->ty->size == 1);
+        int sz = param->ty->size;
 
         if (target_os == TARGET_LINUX) {
-            const char *reg = is_byte ? argreg8_linux[i] : argreg64_linux[i];
+            const char *reg = (sz == 1) ? argreg8_linux[i]
+                            : (sz == 2) ? argreg16_linux[i]
+                                        : argreg64_linux[i];
             fprintf(out, "  mov %s, %d(%%rbp)\n", reg, param->offset);
         } else if (target_os == TARGET_WINDOWS) {
             if (i < 4) {
-                const char *reg = is_byte ? argreg8_win[i] : argreg64_win[i];
+                const char *reg = (sz == 1) ? argreg8_win[i]
+                                : (sz == 2) ? argreg16_win[i]
+                                            : argreg64_win[i];
                 fprintf(out, "  mov %s, %d(%%rbp)\n", reg, param->offset);
             } else {
                 int caller_offset = (i == 4) ? 48 : 56;
                 fprintf(out, "  mov %d(%%rbp), %%rax\n", caller_offset);
-                if (is_byte)
+                if (sz == 1)
                     fprintf(out, "  mov %%al, %d(%%rbp)\n", param->offset);
+                else if (sz == 2)
+                    fprintf(out, "  mov %%ax, %d(%%rbp)\n", param->offset);
                 else
                     fprintf(out, "  mov %%rax, %d(%%rbp)\n", param->offset);
             }
@@ -440,6 +492,8 @@ static void emit_data(Program *prog, FILE *out) {
                 fprintf(out, "  .quad %s\n", v->init_label);
             else if (v->ty->size == 1)
                 fprintf(out, "  .byte %ld\n", v->init_val & 0xff);
+            else if (v->ty->size == 2)
+                fprintf(out, "  .short %ld\n", v->init_val & 0xffff);
             else
                 fprintf(out, "  .quad %ld\n", v->init_val);
         } else {

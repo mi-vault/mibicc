@@ -202,7 +202,9 @@ static Var *new_string_literal(char *str, Type *ty) {
 }
 
 static bool is_typename(Token *tok) {
-    return equal(tok, "int") || equal(tok, "char") || equal(tok, "void") ||
+    return equal(tok, "int") || equal(tok, "char") || equal(tok, "short") ||
+           equal(tok, "long") || equal(tok, "signed") || equal(tok, "unsigned") ||
+           equal(tok, "_Bool") || equal(tok, "void") ||
            equal(tok, "struct") || equal(tok, "union") || equal(tok, "enum") ||
            equal(tok, "typedef") || find_typedef(tok);
 }
@@ -230,6 +232,14 @@ static Node *new_unary(NodeKind kind, Node *expr, Token *tok) {
     }
     Node *node = new_node(kind, tok);
     node->lhs = expr;
+    return node;
+}
+
+static Node *new_cast(Node *expr, Type *ty) {
+    add_type(expr);
+    Node *node = new_node(ND_CAST, expr->tok);
+    node->lhs = expr;
+    node->ty = copy_type(ty);
     return node;
 }
 
@@ -284,6 +294,7 @@ static Node *equality(Token **rest, Token *tok);
 static Node *relational(Token **rest, Token *tok);
 static Node *add(Token **rest, Token *tok);
 static Node *mul(Token **rest, Token *tok);
+static Node *cast(Token **rest, Token *tok);
 static Node *unary(Token **rest, Token *tok);
 static Node *postfix(Token **rest, Token *tok);
 static Node *primary(Token **rest, Token *tok);
@@ -370,45 +381,135 @@ static Node *new_inc_dec(Node *node, int addend, Token *tok) {
     return new_sub(inc, new_num(addend, tok), tok);
 }
 
-// declspec = ("typedef" | "void" | "char" | "int" | struct-decl | union-decl | enum-specifier | typedef-name)
+// declspec = ("typedef" | "void" | "_Bool" | "char" | "short" | "int" | "long"
+//            | "signed" | "unsigned" | struct-decl | union-decl | enum-specifier | typedef-name)+
 static Type *declspec(Token **rest, Token *tok, bool *is_typedef) {
+    enum {
+        VOID     = 1 << 0,
+        BOOL     = 1 << 2,
+        CHAR     = 1 << 4,
+        SHORT    = 1 << 6,
+        INT      = 1 << 8,
+        LONG     = 1 << 10,
+        OTHER    = 1 << 12,
+        SIGNED   = 1 << 13,
+        UNSIGNED = 1 << 14,
+    };
+
     if (is_typedef)
         *is_typedef = false;
 
-    if (equal(tok, "typedef")) {
-        if (!is_typedef)
-            error_tok(tok, "storage class 'typedef' is not allowed here");
-        *is_typedef = true;
+    Type *ty = ty_int;
+    int counter = 0;
+
+    while (is_typename(tok)) {
+        if (equal(tok, "typedef")) {
+            if (!is_typedef)
+                error_tok(tok, "storage class 'typedef' is not allowed here");
+            *is_typedef = true;
+            tok = tok->next;
+            continue;
+        }
+
+        Type *td = find_typedef(tok);
+        if (equal(tok, "struct") || equal(tok, "union") || equal(tok, "enum") || td) {
+            if (counter)
+                break;
+
+            if (equal(tok, "struct")) {
+                ty = struct_union_decl(&tok, tok->next, TY_STRUCT);
+            } else if (equal(tok, "union")) {
+                ty = struct_union_decl(&tok, tok->next, TY_UNION);
+            } else if (equal(tok, "enum")) {
+                ty = enum_specifier(&tok, tok->next);
+            } else {
+                ty = td;
+                tok = tok->next;
+            }
+            counter += OTHER;
+            continue;
+        }
+
+        if (equal(tok, "void"))
+            counter += VOID;
+        else if (equal(tok, "_Bool"))
+            counter += BOOL;
+        else if (equal(tok, "char"))
+            counter += CHAR;
+        else if (equal(tok, "short"))
+            counter += SHORT;
+        else if (equal(tok, "int"))
+            counter += INT;
+        else if (equal(tok, "long"))
+            counter += LONG;
+        else if (equal(tok, "signed"))
+            counter |= SIGNED;
+        else if (equal(tok, "unsigned"))
+            counter |= UNSIGNED;
+        else
+            error_tok(tok, "expected type name");
+
+        switch (counter) {
+        case VOID:
+            ty = ty_void;
+            break;
+        case BOOL:
+            ty = ty_bool;
+            break;
+        case CHAR:
+        case SIGNED + CHAR:
+            ty = ty_char;
+            break;
+        case UNSIGNED + CHAR:
+            ty = ty_uchar;
+            break;
+        case SHORT:
+        case SHORT + INT:
+        case SIGNED + SHORT:
+        case SIGNED + SHORT + INT:
+            ty = ty_short;
+            break;
+        case UNSIGNED + SHORT:
+        case UNSIGNED + SHORT + INT:
+            ty = ty_ushort;
+            break;
+        case INT:
+        case SIGNED:
+        case SIGNED + INT:
+            ty = ty_int;
+            break;
+        case UNSIGNED:
+        case UNSIGNED + INT:
+            ty = ty_uint;
+            break;
+        case LONG:
+        case LONG + INT:
+        case LONG + LONG:
+        case LONG + LONG + INT:
+        case SIGNED + LONG:
+        case SIGNED + LONG + INT:
+        case SIGNED + LONG + LONG:
+        case SIGNED + LONG + LONG + INT:
+            ty = ty_long;
+            break;
+        case UNSIGNED + LONG:
+        case UNSIGNED + LONG + INT:
+        case UNSIGNED + LONG + LONG:
+        case UNSIGNED + LONG + LONG + INT:
+            ty = ty_ulong;
+            break;
+        default:
+            error_tok(tok, "invalid type");
+        }
+
         tok = tok->next;
     }
 
-    if (equal(tok, "void")) {
-        *rest = tok->next;
-        return ty_void;
-    }
-    if (equal(tok, "char")) {
-        *rest = tok->next;
-        return ty_char;
-    }
-    if (equal(tok, "int")) {
-        *rest = tok->next;
-        return ty_int;
-    }
-    if (equal(tok, "struct"))
-        return struct_union_decl(rest, tok->next, TY_STRUCT);
-    if (equal(tok, "union"))
-        return struct_union_decl(rest, tok->next, TY_UNION);
-    if (equal(tok, "enum"))
-        return enum_specifier(rest, tok->next);
+    if (counter == 0 && (!is_typedef || !*is_typedef))
+        error_tok(tok, "expected type name");
 
-    Type *td = find_typedef(tok);
-    if (td) {
-        *rest = tok->next;
-        return td;
-    }
-
-    error_tok(tok, "expected type name");
-    return NULL;
+    *rest = tok;
+    return ty;
 }
 
 static Type *enum_specifier(Token **rest, Token *tok) {
@@ -593,6 +694,11 @@ static Type *func_params(Token **rest, Token *tok, Type *ty) {
         if (cur != &head)
             tok = skip(tok, ",");
 
+        if (equal(tok, "...")) {
+            tok = tok->next;
+            break;
+        }
+
         if (++nparams > 6)
             error_tok(tok, "too many function parameters (max 6)");
 
@@ -611,7 +717,7 @@ static Type *func_params(Token **rest, Token *tok, Type *ty) {
         cur = cur->next = copy;
     }
 
-    *rest = tok->next;
+    *rest = skip(tok, ")");
     Type *fty = func_type(ty);
     fty->params = head.next;
     return fty;
@@ -1091,18 +1197,18 @@ static Node *add(Token **rest, Token *tok) {
     }
 }
 
-// mul = unary ("*" unary | "/" unary)*
+// mul = cast ("*" cast | "/" cast)*
 static Node *mul(Token **rest, Token *tok) {
-    Node *node = unary(&tok, tok);
+    Node *node = cast(&tok, tok);
 
     for (;;) {
         Token *op = tok;
         if (equal(tok, "*")) {
-            node = new_binary(ND_MUL, node, unary(&tok, tok->next), op);
+            node = new_binary(ND_MUL, node, cast(&tok, tok->next), op);
             continue;
         }
         if (equal(tok, "/")) {
-            node = new_binary(ND_DIV, node, unary(&tok, tok->next), op);
+            node = new_binary(ND_DIV, node, cast(&tok, tok->next), op);
             continue;
         }
         *rest = tok;
@@ -1110,29 +1216,44 @@ static Node *mul(Token **rest, Token *tok) {
     }
 }
 
-// unary = ("+" | "-" | "!" | "&" | "*" | "++" | "--" | "sizeof") unary | postfix
+// cast = "(" type-name ")" cast | unary
+static Node *cast(Token **rest, Token *tok) {
+    if (equal(tok, "(") && is_typename(tok->next)) {
+        Token *start = tok;
+        Type *ty = typename_spec(&tok, tok->next);
+        tok = skip(tok, ")");
+        Node *node = new_cast(cast(rest, tok), ty);
+        node->tok = start;
+        return node;
+    }
+    return unary(rest, tok);
+}
+
+// unary = ("+" | "-" | "!" | "&" | "*") cast
+//       | ("++" | "--" | "sizeof") unary
+//       | postfix
 static Node *unary(Token **rest, Token *tok) {
     enter_depth(tok);
     Node *res = NULL;
 
     if (equal(tok, "+")) {
-        res = unary(rest, tok->next);
+        res = cast(rest, tok->next);
         goto done;
     }
     if (equal(tok, "-")) {
-        res = new_unary(ND_NEG, unary(rest, tok->next), tok);
+        res = new_unary(ND_NEG, cast(rest, tok->next), tok);
         goto done;
     }
     if (equal(tok, "!")) {
-        res = new_unary(ND_NOT, unary(rest, tok->next), tok);
+        res = new_unary(ND_NOT, cast(rest, tok->next), tok);
         goto done;
     }
     if (equal(tok, "&")) {
-        res = new_unary(ND_ADDR, unary(rest, tok->next), tok);
+        res = new_unary(ND_ADDR, cast(rest, tok->next), tok);
         goto done;
     }
     if (equal(tok, "*")) {
-        res = new_unary(ND_DEREF, unary(rest, tok->next), tok);
+        res = new_unary(ND_DEREF, cast(rest, tok->next), tok);
         goto done;
     }
     if (equal(tok, "++")) {
