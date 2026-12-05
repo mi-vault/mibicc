@@ -167,6 +167,7 @@ In C, the same variable `x` means two different things depending on which side o
   - 2-byte (`short`): `movswq (%rax), %rax` (signed) or `movzwq (%rax), %rax` (unsigned)
   - 8-byte (`int`, `long`, pointer): `mov (%rax), %rax`
   - Explicit casts `(type)expr` emit `ND_CAST`, truncating or sign/zero-extending `%rax` to the target width.
+- **Self-hosting (`make selfhost`):** `mibicc` compiles its own C99 codebase (`src/*.c`) into `mibicc2`, which compiles `src/*.c` into `mibicc3` with byte-for-byte identical assembly output.
   - Arrays and structs stay as addresses (array-to-pointer decay).
 
 ### 5. Calling Conventions (`--target=linux` vs `--target=windows`)

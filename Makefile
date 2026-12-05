@@ -13,7 +13,16 @@ test_helpers.o: test_helpers.c
 test: mibicc test_helpers.o
 	./test.sh
 
-clean:
-	rm -f mibicc src/*.o *.o *~ tmp*
+selfhost: mibicc
+	mkdir -p tmp_self/s2 tmp_self/s3
+	for f in $(SRCS); do b=$$(basename $$f .c); ./mibicc $$f -o tmp_self/s2/$$b.s || exit 1; done
+	$(CC) -no-pie -z noexecstack tmp_self/s2/*.s -o tmp_self/mibicc2
+	for f in $(SRCS); do b=$$(basename $$f .c); ./tmp_self/mibicc2 $$f -o tmp_self/s3/$$b.s || exit 1; diff -u tmp_self/s2/$$b.s tmp_self/s3/$$b.s || exit 1; done
+	$(CC) -no-pie -z noexecstack tmp_self/s3/*.s -o tmp_self/mibicc3
+	rm -rf tmp_self
+	@echo "Self-hosting fixed-point verification passed!"
 
-.PHONY: test clean
+clean:
+	rm -rf mibicc src/*.o *.o *~ tmp*
+
+.PHONY: test selfhost clean

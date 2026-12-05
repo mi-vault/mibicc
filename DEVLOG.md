@@ -391,3 +391,17 @@ Step 18a adds C99 integer widths (`_Bool`, `short`, `long`, `signed`, `unsigned`
 ### Token-Level Preprocessor (`src/preprocess.c`):
 - `tokenize()` tracks `at_bol`, `has_space`, `filename`, and `file_input` on every token so preprocessor directives work cleanly and error carets point to the exact included file and line.
 - Supports `#define` (object-like and function-like macros with `HideSet` recursion prevention), `#undef`, `#ifdef`/`#ifndef`/`#if`/`#elif`/`#else`/`#endif` with `defined(...)` constant expression evaluation, `#include "local.h"`, and built-in C99 standard headers (`<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<stdbool.h>`, `<stddef.h>`, `<limits.h>`).
+
+---
+
+## 18. Self-Hosting (`mibicc` Compiles `mibicc`)
+
+Step 18b completes the self-hosting milestone: `mibicc` now compiles all 6 of its own C99 source files (`src/*.c`) into `mibicc2`, and `mibicc2` compiles `src/*.c` into `mibicc3` with byte-for-byte identical x86-64 assembly (`make selfhost`).
+
+### C99 Features Added for Self-Hosting:
+- **Bitwise, shift, and modulo operators:** `%`, `~`, `&`, `|`, `^`, `<<`, `>>`, plus compound assignments `%=`, `&=`, `|=`, `^=`, `<<=`, `>>=`, and constant folding in `eval()` for expressions like `1 << 0`.
+- **Storage classes & qualifiers:** `static`, `extern`, and `const` (including `static` local variables and `extern` global declarations without duplicate `.data` emission).
+- **Control flow & literals:** `goto label;` / `label:`, hex/octal/unsigned integer suffixes (`0xff`, `0xffff`, `U`/`L`), and adjacent string literal concatenation in `preprocess.c`.
+- **Aggregate initializers & relocations:** Unsized arrays (`kw[]`), positional array/struct brace initializers, and `.member = expr` designated struct initializers backed by `Relocation` entries in `emit_data()`.
+- **64-bit immediates & variadics:** `movabs` for immediates outside signed 32-bit range (`LONG_MAX`/`LONG_MIN`), plus System V `va_list` / `__builtin_va_start` register-save area support so `vfprintf(stderr, fmt, ap)` works natively with glibc.
+- **Additional built-in headers:** `<ctype.h>`, `<errno.h>`, and `<stdarg.h>`, alongside `stdin`/`stdout`/`stderr` and `strtol`/`strtoul`/`strerror`.

@@ -127,6 +127,7 @@ static bool is_keyword(Token *tok) {
         "return", "if", "else", "while", "for", "int", "char", "short", "long",
         "signed", "unsigned", "_Bool", "void",
         "sizeof", "struct", "union", "typedef", "enum",
+        "static", "extern", "const", "goto",
         "switch", "case", "default", "break", "continue",
     };
     for (size_t i = 0; i < sizeof(kw) / sizeof(*kw); i++) {
@@ -239,16 +240,17 @@ static Token *read_char_literal(Token *cur, char *start) {
 }
 
 static int read_punct(const char *p) {
-    if (startswith(p, "..."))
+    if (startswith(p, "...") || startswith(p, "<<=") || startswith(p, ">>="))
         return 3;
     static const char *const ops2[] = {
-        "==", "!=", "<=", ">=", "->", "++", "--", "&&", "||", "+=", "-=", "*=", "/=",
+        "==", "!=", "<=", ">=", "->", "++", "--", "&&", "||",
+        "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<", ">>",
     };
     for (size_t i = 0; i < sizeof(ops2) / sizeof(*ops2); i++) {
         if (startswith(p, ops2[i]))
             return 2;
     }
-    if (strchr("+-*/()<>=;{},&[].!?:#", *p))
+    if (strchr("+-*/%()<>=;{},&[].!?:~|^#", *p))
         return 1;
     return 0;
 }
@@ -325,13 +327,15 @@ Token *tokenize(char *filename, char *input) {
         if (isdigit((unsigned char)*p)) {
             char *q = p;
             errno = 0;
-            long val = strtol(p, &p, 10);
+            unsigned long val = strtoul(p, &p, 0);
             if (errno == ERANGE)
                 error_at(q, "integer literal out of range");
+            while (*p == 'u' || *p == 'U' || *p == 'l' || *p == 'L')
+                p++;
             if (is_ident2((unsigned char)*p))
                 error_at(p, "invalid suffix on integer constant");
             cur = new_token(TK_NUM, cur, q, (int)(p - q));
-            cur->val = val;
+            cur->val = (long)val;
             cur->at_bol = at_bol;
             cur->has_space = has_space;
             at_bol = false;

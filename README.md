@@ -89,7 +89,7 @@ echo $?  # Outputs the evaluated result
 - [x] **Step 16:** Structs, unions, and typedefs
 - [x] **Step 17:** Logical operators (`!`, `&&`, `||`), `switch`/`break`/`continue`, `enum`, `++`/`--`, `+=`, `?:`
 - [x] **Step 18a:** Preprocessor (`#include`, `#define`, `#if`/`#ifdef`), explicit casts, and integer widths (`_Bool`, `short`, `long`, `unsigned`)
-- [ ] **Step 18b:** Self-hosting (`mibicc` compiling `mibicc`)
+- [x] **Step 18b:** Self-hosting (`mibicc` compiling `mibicc` to a byte-identical Stage 3 fixed point)
 
 ## Building and Testing
 
@@ -101,7 +101,14 @@ make
 
 # Run the test suite
 make test
+
+# Verify self-hosting (Stage 2 vs Stage 3 identical assembly)
+make selfhost
 ```
+
+## Contributing & Feedback
+
+Ideas, bug reports, forks, and pull requests are welcome! See [CONTRIBUTING.md](CONTRIBUTING.md) for how to get started, or open a suggestion using the GitHub issue templates.
 
 ## PowerShell Quick Runner (Windows + WSL)
 

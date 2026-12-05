@@ -69,6 +69,7 @@ struct Type {
     // Function
     Type *return_ty;
     Type *params;
+    bool is_variadic;
     Type *next;    // Next parameter type in list
     Token *name;   // Parameter identifier token (optional in prototypes)
 };
@@ -78,6 +79,14 @@ struct Member {
     Type *ty;
     Token *name;
     int offset;
+};
+
+typedef struct Relocation Relocation;
+struct Relocation {
+    Relocation *next;
+    int offset;
+    char *label;
+    long addend;
 };
 
 // Variables (local, parameter, or global/string-literal)
@@ -94,9 +103,12 @@ struct Var {
 
     // Global variable or string literal
     char *init_data;      // Raw bytes when initialized as byte array (e.g. string literal)
+    Relocation *rel;      // Pointer relocations within init_data
     bool has_init_val;    // True when initialized with a scalar constant or global label
     long init_val;        // Scalar initializer value
     char *init_label;     // Global symbol label when initialized with &label / string
+    bool is_static;
+    bool is_extern;
     bool is_static_label; // True for anonymous string literals (.L..N), omits .globl
 };
 
@@ -111,6 +123,9 @@ struct Function {
     Var *locals;       // All locals and params belonging to this function
     int stack_size;    // Total frame bytes (16-byte aligned)
     bool is_definition;
+    bool is_static;
+    bool is_variadic;
+    Var *va_area;
     struct Node *body; // Compound statement body when is_definition is true
 };
 
@@ -127,11 +142,18 @@ typedef enum {
     ND_SUB,       // -
     ND_MUL,       // *
     ND_DIV,       // /
+    ND_MOD,       // %
+    ND_BITAND,    // &
+    ND_BITOR,     // |
+    ND_BITXOR,    // ^
+    ND_SHL,       // <<
+    ND_SHR,       // >>
     ND_EQ,        // ==
     ND_NE,        // !=
     ND_LT,        // <
     ND_LE,        // <=
     ND_NEG,       // Unary -
+    ND_BITNOT,    // ~
     ND_NOT,       // ! (logical negation)
     ND_LOGAND,    // &&
     ND_LOGOR,     // ||

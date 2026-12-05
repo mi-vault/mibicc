@@ -662,4 +662,19 @@ int main(void) { return 0; }
 assert_error "#unknown_directive
 int main(void) { return 0; }"
 
+# Step 18b: Self-hosting features (bitwise, shifts, modulo, static/extern/const, goto, initializers)
+assert_main 1  "return 7 % 3;"
+assert_main 13 "return 5 | 8 | 4;"
+assert_main 6  "return 5 ^ 3;"
+assert_main 4  "return 12 & 5;"
+assert_main 20 "return 5 << 2;"
+assert_main 5  "return 20 >> 2;"
+assert_main 1  "return (~0) == -1;"
+assert_main 14 "int x = 10; x |= 4; return x;"
+assert_main 3  "int x = 15; x &= 3; return x;"
+assert_main 42 "int x = 0; goto target; x = 99; target: x = 42; return x;"
+assert 42 "static const int G = 42; static int helper(void) { return G; } int main(void) { return helper(); }"
+assert 10 "int main(void) { static int arr[] = {1, 2, 3, 4}; return arr[0] + arr[1] + arr[2] + arr[3]; }"
+assert 15 "struct P { int a; int b; }; struct P gp = {.b = 10, .a = 5}; int main(void) { return gp.a + gp.b; }"
+
 echo OK

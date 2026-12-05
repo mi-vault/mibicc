@@ -623,12 +623,25 @@ static const char *builtin_header(const char *name) {
                "#ifndef NULL\n#define NULL ((void *)0)\n#endif\n"
                "#define EOF (-1)\n"
                "typedef struct FILE FILE;\n"
+               "extern FILE *stdin;\n"
+               "extern FILE *stdout;\n"
+               "extern FILE *stderr;\n"
                "#ifndef _SIZE_T_DEFINED\n#define _SIZE_T_DEFINED\ntypedef unsigned long size_t;\n#endif\n"
-               "int printf(char *fmt, ...);\n"
-               "int puts(char *s);\n"
+               "#ifndef _VA_LIST_DEFINED\n#define _VA_LIST_DEFINED\n"
+               "typedef struct { short gp_offset; short _pad1; short fp_offset; short _pad2; void *overflow_arg_area; void *reg_save_area; } __va_elem;\n"
+               "typedef __va_elem va_list[1];\n"
+               "#endif\n"
+               "int printf(const char *fmt, ...);\n"
+               "int fprintf(FILE *fp, const char *fmt, ...);\n"
+               "int vfprintf(FILE *fp, const char *fmt, va_list ap);\n"
+               "int sprintf(char *buf, const char *fmt, ...);\n"
+               "int snprintf(char *buf, size_t n, const char *fmt, ...);\n"
+               "int puts(const char *s);\n"
                "int putchar(int c);\n"
                "int getchar(void);\n"
-               "FILE *fopen(char *path, char *mode);\n"
+               "FILE *fopen(const char *path, const char *mode);\n"
+               "size_t fread(void *ptr, size_t size, size_t nmemb, FILE *fp);\n"
+               "int ferror(FILE *fp);\n"
                "int fclose(FILE *fp);\n"
                "#endif\n";
     }
@@ -642,7 +655,9 @@ static const char *builtin_header(const char *name) {
                "void *realloc(void *ptr, size_t size);\n"
                "void free(void *ptr);\n"
                "void exit(int status);\n"
-               "int atoi(char *s);\n"
+               "int atoi(const char *s);\n"
+               "long strtol(const char *nptr, char **endptr, int base);\n"
+               "unsigned long strtoul(const char *nptr, char **endptr, int base);\n"
                "#endif\n";
     }
     if (strcmp(name, "string.h") == 0) {
@@ -650,14 +665,49 @@ static const char *builtin_header(const char *name) {
                "#define _STRING_H\n"
                "#ifndef NULL\n#define NULL ((void *)0)\n#endif\n"
                "#ifndef _SIZE_T_DEFINED\n#define _SIZE_T_DEFINED\ntypedef unsigned long size_t;\n#endif\n"
-               "void *memcpy(void *dst, void *src, size_t n);\n"
-               "int memcmp(void *s1, void *s2, size_t n);\n"
+               "void *memcpy(void *dst, const void *src, size_t n);\n"
+               "int memcmp(const void *s1, const void *s2, size_t n);\n"
                "void *memset(void *s, int c, size_t n);\n"
-               "size_t strlen(char *s);\n"
-               "int strcmp(char *s1, char *s2);\n"
-               "int strncmp(char *s1, char *s2, size_t n);\n"
-               "char *strstr(char *haystack, char *needle);\n"
-               "char *strchr(char *s, int c);\n"
+               "size_t strlen(const char *s);\n"
+               "int strcmp(const char *s1, const char *s2);\n"
+               "int strncmp(const char *s1, const char *s2, size_t n);\n"
+               "char *strstr(const char *haystack, const char *needle);\n"
+               "char *strchr(const char *s, int c);\n"
+               "char *strrchr(const char *s, int c);\n"
+               "char *strerror(int errnum);\n"
+               "#endif\n";
+    }
+    if (strcmp(name, "ctype.h") == 0) {
+        return "#ifndef _CTYPE_H\n"
+               "#define _CTYPE_H\n"
+               "int isspace(int c);\n"
+               "int isdigit(int c);\n"
+               "int isalpha(int c);\n"
+               "int isalnum(int c);\n"
+               "int isxdigit(int c);\n"
+               "int isprint(int c);\n"
+               "int toupper(int c);\n"
+               "int tolower(int c);\n"
+               "#endif\n";
+    }
+    if (strcmp(name, "errno.h") == 0) {
+        return "#ifndef _ERRNO_H\n"
+               "#define _ERRNO_H\n"
+               "#define ERANGE 34\n"
+               "extern short *__errno_location(void);\n"
+               "#define errno (*__errno_location())\n"
+               "#endif\n";
+    }
+    if (strcmp(name, "stdarg.h") == 0) {
+        return "#ifndef _STDARG_H\n"
+               "#define _STDARG_H\n"
+               "#ifndef _VA_LIST_DEFINED\n#define _VA_LIST_DEFINED\n"
+               "typedef struct { short gp_offset; short _pad1; short fp_offset; short _pad2; void *overflow_arg_area; void *reg_save_area; } __va_elem;\n"
+               "typedef __va_elem va_list[1];\n"
+               "#endif\n"
+               "void __builtin_va_start(__va_elem *ap);\n"
+               "#define va_start(ap, last) __builtin_va_start(ap)\n"
+               "#define va_end(ap)\n"
                "#endif\n";
     }
     return NULL;
@@ -860,6 +910,39 @@ static Token *preprocess2(Token *tok) {
     return head.next;
 }
 
+static void join_adjacent_string_literals(Token *tok) {
+    while (tok->kind != TK_EOF) {
+        if (tok->kind != TK_STR || tok->next->kind != TK_STR) {
+            tok = tok->next;
+            continue;
+        }
+
+        Token *tok2 = tok->next;
+        while (tok2->kind == TK_STR)
+            tok2 = tok2->next;
+
+        int len = tok->ty->array_len - 1;
+        for (Token *t = tok->next; t != tok2; t = t->next)
+            len += t->ty->array_len - 1;
+
+        char *buf = xcalloc(1, (size_t)len + 1);
+        int pos = 0;
+        for (Token *t = tok; t != tok2; t = t->next) {
+            int n = t->ty->array_len - 1;
+            memcpy(buf + pos, t->str, (size_t)n);
+            pos += n;
+        }
+        buf[pos] = '\0';
+
+        Token *joined = copy_token(tok);
+        joined->str = buf;
+        joined->ty = array_of(ty_char, len + 1);
+        joined->next = tok2;
+        *tok = *joined;
+        tok = tok2;
+    }
+}
+
 Token *preprocess(Token *tok) {
     macros = NULL;
     cond_incl = NULL;
@@ -873,5 +956,6 @@ Token *preprocess(Token *tok) {
     Token *res = preprocess2(tok);
     if (cond_incl)
         error_tok(cond_incl->tok, "unterminated conditional directive");
+    join_adjacent_string_literals(res);
     return res;
 }

@@ -47,14 +47,14 @@ Type *pointer_to(Type *base) {
 Type *array_of(Type *base, int len) {
     if (base->kind == TY_VOID)
         error("array of void is invalid");
-    if (len <= 0)
+    if (len < -1 || len == 0)
         error("array size must be positive");
-    if (base->size > 0 && len > INT_MAX / base->size)
+    if (len > 0 && base->size > 0 && len > INT_MAX / base->size)
         error("array size overflow");
 
     Type *ty = xcalloc(1, sizeof(Type));
     ty->kind = TY_ARRAY;
-    ty->size = base->size * len;
+    ty->size = (len < 0) ? -1 : base->size * len;
     ty->align = base->align;
     ty->base = base;
     ty->array_len = len;
@@ -102,6 +102,13 @@ static void add_type_depth(Node *node, int depth) {
     case ND_SUB:
     case ND_MUL:
     case ND_DIV:
+    case ND_MOD:
+    case ND_BITAND:
+    case ND_BITOR:
+    case ND_BITXOR:
+    case ND_SHL:
+    case ND_SHR:
+    case ND_BITNOT:
     case ND_NEG: {
         if (node->lhs->ty->kind == TY_VOID || (node->rhs && node->rhs->ty->kind == TY_VOID))
             error_tok(node->tok, "invalid void operand");

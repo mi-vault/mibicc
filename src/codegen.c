@@ -1,4 +1,6 @@
 #include "mibicc.h"
+#include <limits.h>
+#include <string.h>
 
 static int label_seq = 0;
 static Function *current_fn;
@@ -123,7 +125,12 @@ static void emit_win_call(Node *node, int alloc_bytes, FILE *out) {
 static void gen_expr(Node *node, FILE *out) {
     switch (node->kind) {
     case ND_NUM:
-        fprintf(out, "  push $%ld\n", node->val);
+        if (node->val >= INT_MIN && node->val <= INT_MAX) {
+            fprintf(out, "  push $%ld\n", node->val);
+        } else {
+            fprintf(out, "  movabs $%ld, %%rax\n", node->val);
+            fprintf(out, "  push %%rax\n");
+        }
         return;
 
     case ND_VAR:
@@ -142,6 +149,13 @@ static void gen_expr(Node *node, FILE *out) {
         gen_expr(node->lhs, out);
         fprintf(out, "  pop %%rax\n");
         fprintf(out, "  neg %%rax\n");
+        fprintf(out, "  push %%rax\n");
+        return;
+
+    case ND_BITNOT:
+        gen_expr(node->lhs, out);
+        fprintf(out, "  pop %%rax\n");
+        fprintf(out, "  not %%rax\n");
         fprintf(out, "  push %%rax\n");
         return;
 
@@ -225,6 +239,21 @@ static void gen_expr(Node *node, FILE *out) {
         return;
 
     case ND_FUNCALL: {
+        if (strcmp(node->funcname, "__builtin_va_start") == 0 && node->nargs == 1) {
+            gen_expr(node->args[0], out);
+            fprintf(out, "  pop %%rax\n");
+            fprintf(out, "  movl $%d, (%%rax)\n", current_fn->nparams * 8);
+            fprintf(out, "  movl $48, 4(%%rax)\n");
+            fprintf(out, "  lea 16(%%rbp), %%rdx\n");
+            fprintf(out, "  mov %%rdx, 8(%%rax)\n");
+            if (current_fn->va_area) {
+                fprintf(out, "  lea %d(%%rbp), %%rdx\n", current_fn->va_area->offset);
+                fprintf(out, "  mov %%rdx, 16(%%rax)\n");
+            }
+            fprintf(out, "  push $0\n");
+            return;
+        }
+
         for (int i = 0; i < node->nargs; i++)
             gen_expr(node->args[i], out);
 
@@ -306,6 +335,33 @@ static void gen_expr(Node *node, FILE *out) {
             fprintf(out, "  cqo\n");
             fprintf(out, "  idiv %%rdi\n");
         }
+        break;
+    case ND_MOD:
+        if (node->ty->is_unsigned) {
+            fprintf(out, "  xor %%rdx, %%rdx\n");
+            fprintf(out, "  div %%rdi\n");
+        } else {
+            fprintf(out, "  cqo\n");
+            fprintf(out, "  idiv %%rdi\n");
+        }
+        fprintf(out, "  mov %%rdx, %%rax\n");
+        break;
+    case ND_BITAND:
+        fprintf(out, "  and %%rdi, %%rax\n");
+        break;
+    case ND_BITOR:
+        fprintf(out, "  or %%rdi, %%rax\n");
+        break;
+    case ND_BITXOR:
+        fprintf(out, "  xor %%rdi, %%rax\n");
+        break;
+    case ND_SHL:
+        fprintf(out, "  mov %%dil, %%cl\n");
+        fprintf(out, "  shl %%cl, %%rax\n");
+        break;
+    case ND_SHR:
+        fprintf(out, "  mov %%dil, %%cl\n");
+        fprintf(out, "  %s %%cl, %%rax\n", node->ty->is_unsigned ? "shr" : "sar");
         break;
     case ND_EQ:
         fprintf(out, "  cmp %%rdi, %%rax\n");
@@ -479,14 +535,29 @@ static void store_params(Function *fn, FILE *out) {
 
 static void emit_data(Program *prog, FILE *out) {
     for (Var *v = prog->globals; v; v = v->next) {
+        if (v->is_extern)
+            continue;
         fprintf(out, "  .data\n");
-        if (!v->is_static_label)
+        if (!v->is_static_label && !v->is_static)
             fprintf(out, "  .globl %s\n", v->name);
         fprintf(out, "%s:\n", v->name);
 
         if (v->init_data) {
-            for (int i = 0; i < v->ty->size; i++)
-                fprintf(out, "  .byte %d\n", (unsigned char)v->init_data[i]);
+            Relocation *rel = v->rel;
+            int pos = 0;
+            while (pos < v->ty->size) {
+                if (rel && rel->offset == pos) {
+                    if (rel->addend)
+                        fprintf(out, "  .quad %s+%ld\n", rel->label, rel->addend);
+                    else
+                        fprintf(out, "  .quad %s\n", rel->label);
+                    rel = rel->next;
+                    pos += 8;
+                } else {
+                    fprintf(out, "  .byte %d\n", (unsigned char)v->init_data[pos]);
+                    pos++;
+                }
+            }
         } else if (v->has_init_val) {
             if (v->init_label)
                 fprintf(out, "  .quad %s\n", v->init_label);
@@ -509,7 +580,8 @@ static void emit_text(Program *prog, FILE *out) {
 
         current_fn = fn;
 
-        fprintf(out, "  .globl %s\n", fn->name);
+        if (!fn->is_static)
+            fprintf(out, "  .globl %s\n", fn->name);
         fprintf(out, "  .text\n");
         fprintf(out, "%s:\n", fn->name);
 
@@ -518,6 +590,16 @@ static void emit_text(Program *prog, FILE *out) {
         fprintf(out, "  mov %%rsp, %%rbp\n");
         if (fn->stack_size > 0)
             fprintf(out, "  sub $%d, %%rsp\n", fn->stack_size);
+
+        if (fn->is_variadic && fn->va_area) {
+            int off = fn->va_area->offset;
+            fprintf(out, "  mov %%rdi, %d(%%rbp)\n", off);
+            fprintf(out, "  mov %%rsi, %d(%%rbp)\n", off + 8);
+            fprintf(out, "  mov %%rdx, %d(%%rbp)\n", off + 16);
+            fprintf(out, "  mov %%rcx, %d(%%rbp)\n", off + 24);
+            fprintf(out, "  mov %%r8, %d(%%rbp)\n", off + 32);
+            fprintf(out, "  mov %%r9, %d(%%rbp)\n", off + 40);
+        }
 
         // Copy incoming register / stack parameters to local slots
         store_params(fn, out);
