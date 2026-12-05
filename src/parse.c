@@ -215,7 +215,7 @@ static bool is_typename(Token *tok) {
            equal(tok, "const") || find_typedef(tok);
 }
 
-// Node constructors
+// Allocate a new AST node
 static Node *new_node(NodeKind kind, Token *tok) {
     Node *node = xcalloc(1, sizeof(Node));
     node->kind = kind;
@@ -249,8 +249,8 @@ static Node *new_cast(Node *expr, Type *ty) {
     return node;
 }
 
+// Build a binary node, folding integer constants when safe
 static Node *new_binary(NodeKind kind, Node *lhs, Node *rhs, Token *tok) {
-    // Safe integer constant folding (two's complement, never divides by zero)
     if (lhs->kind == ND_NUM && rhs->kind == ND_NUM) {
         unsigned long a = (unsigned long)lhs->val;
         unsigned long b = (unsigned long)rhs->val;
@@ -282,7 +282,6 @@ static Node *new_var_node(Var *var, Token *tok) {
     return node;
 }
 
-// Forward declarations for recursive descent
 static Type *declspec(Token **rest, Token *tok, VarAttr *attr);
 static Type *declarator(Token **rest, Token *tok, Type *ty, Token **name_tok, bool allow_abstract);
 static Type *typename_spec(Token **rest, Token *tok);
@@ -354,6 +353,7 @@ static long const_expr(Token **rest, Token *tok) {
     return eval(node);
 }
 
+// Build addition with integer/pointer scaling
 static Node *new_add(Node *lhs, Node *rhs, Token *tok) {
     add_type(lhs);
     add_type(rhs);
@@ -364,7 +364,6 @@ static Node *new_add(Node *lhs, Node *rhs, Token *tok) {
     if (lhs->ty->base && rhs->ty->base)
         error_tok(tok, "invalid operands");
 
-    // Canonicalize num + ptr to ptr + num
     if (!lhs->ty->base && rhs->ty->base) {
         Node *tmp = lhs;
         lhs = rhs;
@@ -401,7 +400,7 @@ static Node *new_sub(Node *lhs, Node *rhs, Token *tok) {
     return NULL;
 }
 
-// Rewrites `lhs op= rhs` into `(tmp = &lhs, *tmp = *tmp op rhs)` so lhs evaluates once
+// Rewrite compound assignment lhs op= rhs evaluating lhs once
 static Node *to_assign(Node *lhs, Node *rhs, NodeKind op, Token *tok) {
     add_type(lhs);
     if (lhs->ty->kind == TY_ARRAY || lhs->ty->kind == TY_STRUCT || lhs->ty->kind == TY_UNION)
@@ -429,8 +428,7 @@ static Node *new_inc_dec(Node *node, int addend, Token *tok) {
     return new_sub(inc, new_num(addend, tok), tok);
 }
 
-// declspec = ("typedef" | "void" | "_Bool" | "char" | "short" | "int" | "long"
-//            | "signed" | "unsigned" | struct-decl | union-decl | enum-specifier | typedef-name)+
+// Parse declaration specifiers and storage-class attributes
 static Type *declspec(Token **rest, Token *tok, VarAttr *attr) {
     enum {
         VOID     = 1 << 0,
@@ -675,7 +673,6 @@ static Type *struct_union_decl(Token **rest, Token *tok, TypeKind kind) {
         tok = tok->next;
     }
 
-    // Forward reference or previously declared tag: struct Foo ...
     if (tag && !equal(tok, "{")) {
         Type *ty = find_tag(tag);
         if (!ty) {
@@ -954,18 +951,7 @@ static Node *compound_stmt(Token **rest, Token *tok) {
     return node;
 }
 
-// stmt = "return" expr? ";"
-//      | "if" "(" expr ")" stmt ("else" stmt)?
-//      | "while" "(" expr ")" stmt
-//      | "for" "(" (declaration | expr? ";") expr? ";" expr? ")" stmt
-//      | "switch" "(" expr ")" stmt
-//      | "case" const-expr ":" stmt
-//      | "default" ":" stmt
-//      | "break" ";"
-//      | "continue" ";"
-//      | "{" compound-stmt
-//      | ";"
-//      | expr ";"
+// Parse a statement
 static Node *stmt(Token **rest, Token *tok) {
     enter_depth(tok);
     Node *res = NULL;
@@ -1411,9 +1397,7 @@ static Node *cast(Token **rest, Token *tok) {
     return unary(rest, tok);
 }
 
-// unary = ("+" | "-" | "!" | "&" | "*") cast
-//       | ("++" | "--" | "sizeof") unary
-//       | postfix
+// Parse unary prefix expressions and sizeof
 static Node *unary(Token **rest, Token *tok) {
     enter_depth(tok);
     Node *res = NULL;
@@ -1542,13 +1526,13 @@ static Node *postfix(Token **rest, Token *tok) {
     return node;
 }
 
-// funcall = ident "(" (assign ("," assign)*)? ")"
+// Parse a function call expression
 static Node *funcall(Token **rest, Token *tok) {
     Token *name_tok = tok;
     char *name = strndup_len(tok->loc, tok->len);
     Function *fn = find_func(name);
 
-    tok = tok->next->next; // skip ident and '('
+    tok = tok->next->next;
 
     Node *node = new_node(ND_FUNCALL, name_tok);
     node->funcname = name;
@@ -1979,7 +1963,7 @@ static void parse_global_var(Token **rest, Token *tok, Type *basety, Token *firs
     *rest = tok;
 }
 
-// program = (typedef | tag/enum-decl | global-variable | function)*
+// Parse an entire translation unit into globals and functions
 Program *parse(Token *tok) {
     globals = NULL;
     globals_tail = &globals;
@@ -1991,7 +1975,6 @@ Program *parse(Token *tok) {
     cont_label = NULL;
     current_switch = NULL;
 
-    // Persistent file-level scope at the base of the scope stack
     scope = xcalloc(1, sizeof(Scope));
 
     Function head;
@@ -2007,7 +1990,6 @@ Program *parse(Token *tok) {
             continue;
         }
 
-        // Standalone struct/union/enum declaration
         if (consume(&tok, tok, ";"))
             continue;
 

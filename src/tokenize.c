@@ -267,7 +267,6 @@ Token *tokenize(char *filename, char *input) {
     bool has_space = false;
 
     while (*p) {
-        // Line comments
         if (startswith(p, "//")) {
             p += 2;
             while (*p && *p != '\n')
@@ -276,7 +275,6 @@ Token *tokenize(char *filename, char *input) {
             continue;
         }
 
-        // Block comments
         if (startswith(p, "/*")) {
             char *q = strstr(p + 2, "*/");
             if (!q)
@@ -286,7 +284,6 @@ Token *tokenize(char *filename, char *input) {
             continue;
         }
 
-        // Newline
         if (*p == '\n') {
             p++;
             at_bol = true;
@@ -294,14 +291,12 @@ Token *tokenize(char *filename, char *input) {
             continue;
         }
 
-        // Whitespace
         if (isspace((unsigned char)*p)) {
             p++;
             has_space = true;
             continue;
         }
 
-        // String literal
         if (*p == '"') {
             cur = read_string_literal(cur, p);
             cur->at_bol = at_bol;
@@ -312,7 +307,6 @@ Token *tokenize(char *filename, char *input) {
             continue;
         }
 
-        // Character literal
         if (*p == '\'') {
             cur = read_char_literal(cur, p);
             cur->at_bol = at_bol;
@@ -323,7 +317,6 @@ Token *tokenize(char *filename, char *input) {
             continue;
         }
 
-        // Integer literal
         if (isdigit((unsigned char)*p)) {
             char *q = p;
             errno = 0;
@@ -343,7 +336,6 @@ Token *tokenize(char *filename, char *input) {
             continue;
         }
 
-        // Identifier or keyword
         if (is_ident1((unsigned char)*p)) {
             char *q = p++;
             while (is_ident2((unsigned char)*p))
@@ -358,7 +350,6 @@ Token *tokenize(char *filename, char *input) {
             continue;
         }
 
-        // Punctuators
         int punct_len = read_punct(p);
         if (punct_len > 0) {
             cur = new_token(TK_RESERVED, cur, p, punct_len);

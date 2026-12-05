@@ -73,7 +73,7 @@ Type *func_type(Type *return_ty) {
 Type *struct_type(void) {
     Type *ty = xcalloc(1, sizeof(Type));
     ty->kind = TY_STRUCT;
-    ty->size = -1; // Incomplete until definition body is parsed
+    ty->size = -1;
     ty->align = 1;
     return ty;
 }

@@ -585,7 +585,6 @@ static void emit_text(Program *prog, FILE *out) {
         fprintf(out, "  .text\n");
         fprintf(out, "%s:\n", fn->name);
 
-        // Prologue
         fprintf(out, "  push %%rbp\n");
         fprintf(out, "  mov %%rsp, %%rbp\n");
         if (fn->stack_size > 0)
@@ -601,16 +600,12 @@ static void emit_text(Program *prog, FILE *out) {
             fprintf(out, "  mov %%r9, %d(%%rbp)\n", off + 40);
         }
 
-        // Copy incoming register / stack parameters to local slots
         store_params(fn, out);
 
-        // Emit body
         gen_stmt(fn->body, out);
 
-        // Default return value (0) if control reaches end of function
         fprintf(out, "  mov $0, %%rax\n");
 
-        // Epilogue
         fprintf(out, ".L.return.%s:\n", fn->name);
         fprintf(out, "  mov %%rbp, %%rsp\n");
         fprintf(out, "  pop %%rbp\n");
