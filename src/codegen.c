@@ -45,7 +45,7 @@ static void gen_addr(Node *node, FILE *out) {
 
 // Dereferences top-of-stack address unless ty is an aggregate (array/struct/union)
 static void load(Type *ty, FILE *out) {
-    if (ty->kind == TY_ARRAY || ty->kind == TY_STRUCT || ty->kind == TY_UNION)
+    if (ty->kind == TY_ARRAY || ty->kind == TY_STRUCT || ty->kind == TY_UNION || ty->kind == TY_FUNC)
         return;
 
     fprintf(out, "  pop %%rax\n");
@@ -118,7 +118,10 @@ static void emit_win_call(Node *node, int alloc_bytes, FILE *out) {
         fprintf(out, "  mov %%r10, 32(%%rsp)\n");
     if (node->nargs == 6)
         fprintf(out, "  mov %%r11, 40(%%rsp)\n");
-    fprintf(out, "  call %s\n", node->funcname);
+    if (node->funcname)
+        fprintf(out, "  call %s\n", node->funcname);
+    else
+        fprintf(out, "  call *%%rax\n");
     fprintf(out, "  add $%d, %%rsp\n", alloc_bytes);
 }
 
@@ -239,7 +242,7 @@ static void gen_expr(Node *node, FILE *out) {
         return;
 
     case ND_FUNCALL: {
-        if (strcmp(node->funcname, "__builtin_va_start") == 0 && node->nargs == 1) {
+        if (node->funcname && strcmp(node->funcname, "__builtin_va_start") == 0 && node->nargs == 1) {
             gen_expr(node->args[0], out);
             fprintf(out, "  pop %%rax\n");
             fprintf(out, "  movl $%d, (%%rax)\n", current_fn->nparams * 8);
@@ -254,6 +257,9 @@ static void gen_expr(Node *node, FILE *out) {
             return;
         }
 
+        if (!node->funcname)
+            gen_expr(node->lhs, out);
+
         for (int i = 0; i < node->nargs; i++)
             gen_expr(node->args[i], out);
 
@@ -262,16 +268,24 @@ static void gen_expr(Node *node, FILE *out) {
         if (target_os == TARGET_LINUX) {
             for (int i = node->nargs - 1; i >= 0; i--)
                 fprintf(out, "  pop %s\n", argreg64_linux[i]);
+            if (!node->funcname)
+                fprintf(out, "  pop %%r10\n");
 
             fprintf(out, "  test $15, %%rsp\n");
             fprintf(out, "  jnz .L.call.align.%d\n", seq);
             fprintf(out, "  mov $0, %%al\n");
-            fprintf(out, "  call %s\n", node->funcname);
+            if (node->funcname)
+                fprintf(out, "  call %s\n", node->funcname);
+            else
+                fprintf(out, "  call *%%r10\n");
             fprintf(out, "  jmp .L.call.end.%d\n", seq);
             fprintf(out, ".L.call.align.%d:\n", seq);
             fprintf(out, "  sub $8, %%rsp\n");
             fprintf(out, "  mov $0, %%al\n");
-            fprintf(out, "  call %s\n", node->funcname);
+            if (node->funcname)
+                fprintf(out, "  call %s\n", node->funcname);
+            else
+                fprintf(out, "  call *%%r10\n");
             fprintf(out, "  add $8, %%rsp\n");
             fprintf(out, ".L.call.end.%d:\n", seq);
             fprintf(out, "  push %%rax\n");
@@ -289,6 +303,8 @@ static void gen_expr(Node *node, FILE *out) {
             int reg_args = node->nargs < 4 ? node->nargs : 4;
             for (int i = reg_args - 1; i >= 0; i--)
                 fprintf(out, "  pop %s\n", argreg64_win[i]);
+            if (!node->funcname)
+                fprintf(out, "  pop %%rax\n");
 
             int shadow_bytes = (node->nargs <= 4) ? 32 : 48;
 
@@ -397,6 +413,13 @@ static void gen_stmt(Node *node, FILE *out) {
         fprintf(out, "  pop %%rax\n");
         return;
 
+    case ND_MEMZERO:
+        fprintf(out, "  lea %d(%%rbp), %%rdi\n", node->var->offset);
+        fprintf(out, "  xor %%eax, %%eax\n");
+        fprintf(out, "  mov $%d, %%rcx\n", node->var->ty->size);
+        fprintf(out, "  rep stosb\n");
+        return;
+
     case ND_RETURN:
         if (node->lhs) {
             gen_expr(node->lhs, out);
@@ -441,6 +464,19 @@ static void gen_stmt(Node *node, FILE *out) {
         fprintf(out, "  je %s\n", node->brk_label);
         gen_stmt(node->then, out);
         fprintf(out, "  jmp %s\n", node->cont_label);
+        fprintf(out, "%s:\n", node->brk_label);
+        return;
+    }
+
+    case ND_DO: {
+        int seq = label_seq++;
+        fprintf(out, ".L.begin.%d:\n", seq);
+        gen_stmt(node->then, out);
+        fprintf(out, "%s:\n", node->cont_label);
+        gen_expr(node->cond, out);
+        fprintf(out, "  pop %%rax\n");
+        fprintf(out, "  cmp $0, %%rax\n");
+        fprintf(out, "  jne .L.begin.%d\n", seq);
         fprintf(out, "%s:\n", node->brk_label);
         return;
     }

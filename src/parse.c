@@ -776,6 +776,8 @@ static Type *func_params(Token **rest, Token *tok, Type *ty) {
             error_tok(tok, "passing struct/union by value is not supported yet");
         if (pty->kind == TY_ARRAY)
             pty = pointer_to(pty->base);
+        else if (pty->kind == TY_FUNC)
+            pty = pointer_to(pty);
 
         Type *copy = copy_type(pty);
         copy->name = param_name;
@@ -816,11 +818,22 @@ static Type *type_suffix(Token **rest, Token *tok, Type *ty) {
     return ty;
 }
 
-// declarator = "*"* ident? type-suffix
+// Parses pointer prefixes, parenthesized declarators, identifiers, and suffixes
 static Type *declarator(Token **rest, Token *tok, Type *ty, Token **name_tok, bool allow_abstract) {
     while (consume(&tok, tok, "*")) {
         ty = pointer_to(ty);
         while (consume(&tok, tok, "const")) {}
+    }
+
+    if (equal(tok, "(") && !equal(tok->next, ")") &&
+        !equal(tok->next, "...") && !is_typename(tok->next)) {
+        Token *start = tok->next;
+        Type dummy = {0};
+        declarator(&tok, start, &dummy, NULL, allow_abstract);
+        tok = skip(tok, ")");
+        ty = type_suffix(rest, tok, ty);
+        Token *unused = NULL;
+        return declarator(&unused, start, ty, name_tok, allow_abstract);
     }
 
     if (tok->kind == TK_IDENT) {
@@ -863,7 +876,174 @@ static Token *parse_typedef(Token *tok, Type *basety) {
     return tok;
 }
 
-// declaration = declarator ("=" assign)? ("," declarator ("=" assign)?)* ";"
+typedef struct InitDesig InitDesig;
+struct InitDesig {
+    InitDesig *next;
+    int idx;
+    Member *member;
+    Var *var;
+};
+
+// Builds an lvalue AST node from a chain of local initializer designators
+static Node *init_desig_expr(InitDesig *desig, Token *tok) {
+    if (desig->var)
+        return new_var_node(desig->var, tok);
+
+    Node *lhs = init_desig_expr(desig->next, tok);
+    if (desig->member) {
+        Node *node = new_unary(ND_MEMBER, lhs, tok);
+        node->member = desig->member;
+        return node;
+    }
+
+    lhs = new_add(lhs, new_num(desig->idx, tok), tok);
+    return new_unary(ND_DEREF, lhs, tok);
+}
+
+// Emits assignment statements for a local variable initializer
+static void emit_lvar_init(Token **rest, Token *tok, Type *ty, InitDesig *desig, Node ***cur) {
+    if (ty->kind == TY_ARRAY && ty->base->kind == TY_CHAR && tok->kind == TK_STR) {
+        if (ty->array_len < 0) {
+            ty->array_len = tok->ty->array_len;
+            ty->size = ty->array_len;
+        }
+        int limit = tok->ty->array_len < ty->array_len ? tok->ty->array_len : ty->array_len;
+        for (int i = 0; i < limit; i++) {
+            InitDesig sub = {desig, i, NULL, NULL};
+            Node *lhs = init_desig_expr(&sub, tok);
+            Node *rhs = new_num((signed char)tok->str[i], tok);
+            Node *stmt_node = new_unary(ND_EXPR_STMT, new_binary(ND_ASSIGN, lhs, rhs, tok), tok);
+            **cur = stmt_node;
+            *cur = &stmt_node->next;
+        }
+        *rest = tok->next;
+        return;
+    }
+
+    if (ty->kind == TY_ARRAY) {
+        bool open_brace = consume(&tok, tok, "{");
+        if (open_brace && ty->base->kind == TY_CHAR && tok->kind == TK_STR) {
+            emit_lvar_init(&tok, tok, ty, desig, cur);
+            consume(&tok, tok, ",");
+            *rest = skip(tok, "}");
+            return;
+        }
+        if (!open_brace)
+            error_tok(tok, "expected '{' for array initializer");
+
+        int idx = 0;
+        while (!equal(tok, "}")) {
+            if (idx > 0) {
+                tok = skip(tok, ",");
+                if (equal(tok, "}"))
+                    break;
+            }
+            if (ty->array_len >= 0 && idx >= ty->array_len)
+                error_tok(tok, "excess elements in array initializer");
+            InitDesig sub = {desig, idx, NULL, NULL};
+            emit_lvar_init(&tok, tok, ty->base, &sub, cur);
+            idx++;
+        }
+        tok = skip(tok, "}");
+
+        if (ty->array_len < 0) {
+            if (idx == 0)
+                error_tok(tok, "empty unsized array initializer");
+            ty->array_len = idx;
+            ty->size = idx * ty->base->size;
+        }
+        *rest = tok;
+        return;
+    }
+
+    if (ty->kind == TY_STRUCT && equal(tok, "{")) {
+        tok = skip(tok, "{");
+        Member *mem = ty->members;
+        bool first = true;
+
+        while (!equal(tok, "}")) {
+            if (!first) {
+                tok = skip(tok, ",");
+                if (equal(tok, "}"))
+                    break;
+            }
+            first = false;
+
+            if (equal(tok, ".")) {
+                tok = tok->next;
+                if (tok->kind != TK_IDENT)
+                    error_tok(tok, "expected member name in designated initializer");
+                Member *found = NULL;
+                for (Member *m = ty->members; m; m = m->next) {
+                    if (m->name->len == tok->len && memcmp(m->name->loc, tok->loc, (size_t)tok->len) == 0) {
+                        found = m;
+                        break;
+                    }
+                }
+                if (!found)
+                    error_tok(tok, "no such member in struct");
+                mem = found;
+                tok = skip(tok->next, "=");
+            }
+
+            if (!mem)
+                error_tok(tok, "excess elements in struct initializer");
+
+            InitDesig sub = {desig, 0, mem, NULL};
+            emit_lvar_init(&tok, tok, mem->ty, &sub, cur);
+            mem = mem->next;
+        }
+        *rest = skip(tok, "}");
+        return;
+    }
+
+    if (ty->kind == TY_UNION && equal(tok, "{")) {
+        tok = skip(tok, "{");
+        Member *mem = ty->members;
+        if (!equal(tok, "}")) {
+            if (equal(tok, ".")) {
+                tok = tok->next;
+                if (tok->kind != TK_IDENT)
+                    error_tok(tok, "expected member name in designated initializer");
+                Member *found = NULL;
+                for (Member *m = ty->members; m; m = m->next) {
+                    if (m->name->len == tok->len && memcmp(m->name->loc, tok->loc, (size_t)tok->len) == 0) {
+                        found = m;
+                        break;
+                    }
+                }
+                if (!found)
+                    error_tok(tok, "no such member in union");
+                mem = found;
+                tok = skip(tok->next, "=");
+            }
+            if (!mem)
+                error_tok(tok, "excess elements in union initializer");
+            InitDesig sub = {desig, 0, mem, NULL};
+            emit_lvar_init(&tok, tok, mem->ty, &sub, cur);
+            consume(&tok, tok, ",");
+        }
+        *rest = skip(tok, "}");
+        return;
+    }
+
+    bool wrapped = false;
+    if (equal(tok, "{")) {
+        wrapped = true;
+        tok = tok->next;
+    }
+    Node *lhs = init_desig_expr(desig, tok);
+    Node *rhs = assign(&tok, tok);
+    Node *stmt_node = new_unary(ND_EXPR_STMT, new_binary(ND_ASSIGN, lhs, rhs, tok), tok);
+    **cur = stmt_node;
+    *cur = &stmt_node->next;
+    if (wrapped) {
+        consume(&tok, tok, ",");
+        tok = skip(tok, "}");
+    }
+    *rest = tok;
+}
+
 static Node *declaration(Token **rest, Token *tok, Type *basety) {
     Token *start = tok;
     Node head;
@@ -883,18 +1063,31 @@ static Node *declaration(Token **rest, Token *tok, Type *basety) {
             register_func_decl(name_tok, ty);
             continue;
         }
-        if (ty->size < 0)
-            error_tok(name_tok, "variable has incomplete type");
 
+        if (!equal(tok, "=")) {
+            if (ty->size < 0)
+                error_tok(name_tok, "variable has incomplete type");
+            new_lvar(name_tok, ty);
+            continue;
+        }
+
+        tok = tok->next;
         Var *var = new_lvar(name_tok, ty);
 
-        if (!equal(tok, "="))
-            continue;
+        if (equal(tok, "{") || (ty->kind == TY_ARRAY && ty->base->kind == TY_CHAR && tok->kind == TK_STR)) {
+            Node *zero = new_node(ND_MEMZERO, name_tok);
+            zero->var = var;
+            cur = cur->next = zero;
+        }
 
-        Node *lhs = new_var_node(var, name_tok);
-        Node *rhs = assign(&tok, tok->next);
-        Node *expr_stmt = new_unary(ND_EXPR_STMT, new_binary(ND_ASSIGN, lhs, rhs, tok), name_tok);
-        cur = cur->next = expr_stmt;
+        InitDesig desig = {NULL, 0, NULL, var};
+        Node **tail = &cur->next;
+        emit_lvar_init(&tok, tok, ty, &desig, &tail);
+        while (cur->next)
+            cur = cur->next;
+
+        if (ty->size < 0)
+            error_tok(name_tok, "variable has incomplete type");
     }
 
     *rest = tok->next;
@@ -998,6 +1191,27 @@ static Node *stmt(Token **rest, Token *tok) {
         brk_label = saved_brk;
         cont_label = saved_cont;
         *rest = tok;
+        res = node;
+        goto done;
+    }
+
+    if (equal(tok, "do")) {
+        Node *node = new_node(ND_DO, tok);
+        char *saved_brk = brk_label;
+        char *saved_cont = cont_label;
+        brk_label = node->brk_label = new_unique_label("brk");
+        cont_label = node->cont_label = new_unique_label("cont");
+
+        node->then = stmt(&tok, tok->next);
+
+        brk_label = saved_brk;
+        cont_label = saved_cont;
+
+        tok = skip(tok, "while");
+        tok = skip(tok, "(");
+        node->cond = expr(&tok, tok);
+        tok = skip(tok, ")");
+        *rest = skip(tok, ";");
         res = node;
         goto done;
     }
@@ -1475,11 +1689,18 @@ static Node *struct_ref(Node *lhs, Token *tok) {
     return node;
 }
 
-// postfix = primary ("[" expr "]" | "." ident | "->" ident | "++" | "--")*
+static Node *funcall_expr(Token **rest, Token *tok, Node *fn_node);
+
+// Parses array indexing, member access, function calls, and postfix increment/decrement
 static Node *postfix(Token **rest, Token *tok) {
     Node *node = primary(&tok, tok);
 
     for (;;) {
+        if (equal(tok, "(")) {
+            node = funcall_expr(&tok, tok, node);
+            continue;
+        }
+
         if (equal(tok, "[")) {
             Token *bracket = tok;
             Node *idx = expr(&tok, tok->next);
@@ -1526,17 +1747,29 @@ static Node *postfix(Token **rest, Token *tok) {
     return node;
 }
 
-// Parse a function call expression
-static Node *funcall(Token **rest, Token *tok) {
-    Token *name_tok = tok;
-    char *name = strndup_len(tok->loc, tok->len);
-    Function *fn = find_func(name);
+// Creates a synthetic non-local Var symbol representing a declared function
+static Var *func_to_var(Function *fn) {
+    Var *v = xcalloc(1, sizeof(Var));
+    v->name = fn->name;
+    v->len = (int)strlen(fn->name);
+    v->ty = fn->ty;
+    v->is_local = false;
+    return v;
+}
 
-    tok = tok->next->next;
+// Parses a call argument list given an already-parsed callee expression
+static Node *funcall_expr(Token **rest, Token *tok, Node *fn_node) {
+    Token *lparen = tok;
+    tok = skip(tok, "(");
 
-    Node *node = new_node(ND_FUNCALL, name_tok);
-    node->funcname = name;
-    node->func_ty = fn ? fn->ty : NULL;
+    Node *node = new_node(ND_FUNCALL, lparen);
+    if (fn_node->kind == ND_VAR && !fn_node->var->is_local && fn_node->var->ty &&
+        fn_node->var->ty->kind == TY_FUNC) {
+        node->funcname = fn_node->var->name;
+        node->func_ty = fn_node->var->ty;
+    } else {
+        node->lhs = fn_node;
+    }
 
     int nargs = 0;
     while (!equal(tok, ")")) {
@@ -1551,7 +1784,20 @@ static Node *funcall(Token **rest, Token *tok) {
     return node;
 }
 
-// primary = "(" expr ")" | funcall | ident | str | num
+// Parses a fallback direct call expression for undeclared or builtin identifiers
+static Node *funcall(Token **rest, Token *tok) {
+    Token *name_tok = tok;
+    char *name = strndup_len(tok->loc, tok->len);
+    Function *fn = find_func(name);
+
+    Node *node = funcall_expr(rest, tok->next, new_node(ND_NUM, name_tok));
+    node->lhs = NULL;
+    node->funcname = name;
+    node->func_ty = fn ? fn->ty : NULL;
+    return node;
+}
+
+// Parses parenthesized expressions, identifiers, function symbols, strings, and numbers
 static Node *primary(Token **rest, Token *tok) {
     if (equal(tok, "(")) {
         Node *node = expr(&tok, tok->next);
@@ -1560,18 +1806,28 @@ static Node *primary(Token **rest, Token *tok) {
     }
 
     if (tok->kind == TK_IDENT) {
-        if (equal(tok->next, "("))
-            return funcall(rest, tok);
-
         VarScope *vs = find_var_scope(tok);
         if (vs && vs->has_enum) {
             *rest = tok->next;
             return new_num(vs->enum_val, tok);
         }
-        if (!vs || !vs->var)
-            error_tok(tok, "undefined variable");
-        *rest = tok->next;
-        return new_var_node(vs->var, tok);
+        if (vs && vs->var) {
+            *rest = tok->next;
+            return new_var_node(vs->var, tok);
+        }
+
+        char *name = strndup_len(tok->loc, tok->len);
+        Function *fn = find_func(name);
+        if (fn) {
+            *rest = tok->next;
+            return new_var_node(func_to_var(fn), tok);
+        }
+
+        if (equal(tok->next, "("))
+            return funcall(rest, tok);
+
+        error_tok(tok, "undefined variable");
+        return NULL;
     }
 
     if (tok->kind == TK_STR) {
@@ -1743,7 +1999,8 @@ static void apply_global_init(Var *v, Node *init) {
             v->init_val = 0;
             return;
         }
-        if (init->kind == ND_VAR && init->var->ty->kind == TY_ARRAY && !init->var->is_local) {
+        if (init->kind == ND_VAR && !init->var->is_local &&
+            (init->var->ty->kind == TY_ARRAY || init->var->ty->kind == TY_FUNC)) {
             v->has_init_val = true;
             v->init_label = init->var->name;
             return;
@@ -1795,7 +2052,8 @@ static void gvar_init_val(char *buf, Relocation **rel_tail, int offset, Type *ty
         if (init->kind == ND_NUM && init->val == 0)
             return;
         char *label = NULL;
-        if (init->kind == ND_VAR && init->var->ty->kind == TY_ARRAY && !init->var->is_local)
+        if (init->kind == ND_VAR && !init->var->is_local &&
+            (init->var->ty->kind == TY_ARRAY || init->var->ty->kind == TY_FUNC))
             label = init->var->name;
         else if (init->kind == ND_ADDR && init->lhs->kind == ND_VAR && !init->lhs->var->is_local)
             label = init->lhs->var->name;

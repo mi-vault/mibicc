@@ -124,7 +124,7 @@ static bool is_ident2(unsigned char c) {
 
 static bool is_keyword(Token *tok) {
     static const char *const kw[] = {
-        "return", "if", "else", "while", "for", "int", "char", "short", "long",
+        "return", "if", "else", "while", "do", "for", "int", "char", "short", "long",
         "signed", "unsigned", "_Bool", "void",
         "sizeof", "struct", "union", "typedef", "enum",
         "static", "extern", "const", "goto",
@@ -243,7 +243,7 @@ static int read_punct(const char *p) {
     if (startswith(p, "...") || startswith(p, "<<=") || startswith(p, ">>="))
         return 3;
     static const char *const ops2[] = {
-        "==", "!=", "<=", ">=", "->", "++", "--", "&&", "||",
+        "==", "!=", "<=", ">=", "->", "++", "--", "&&", "||", "##",
         "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<", ">>",
     };
     for (size_t i = 0; i < sizeof(ops2) / sizeof(*ops2); i++) {
@@ -253,6 +253,19 @@ static int read_punct(const char *p) {
     if (strchr("+-*/%()<>=;{},&[].!?:~|^#", *p))
         return 1;
     return 0;
+}
+
+// Assigns 1-based line numbers to every token in monotonic source order
+static void add_line_numbers(Token *tok, const char *p) {
+    int n = 1;
+    do {
+        while (tok && p == tok->loc) {
+            tok->line_no = n;
+            tok = tok->next;
+        }
+        if (*p == '\n')
+            n++;
+    } while (*p++);
 }
 
 Token *tokenize(char *filename, char *input) {
@@ -366,5 +379,6 @@ Token *tokenize(char *filename, char *input) {
 
     new_token(TK_EOF, cur, p, 0);
     cur->next->at_bol = at_bol;
+    add_line_numbers(head.next, input);
     return head.next;
 }

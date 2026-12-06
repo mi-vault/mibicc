@@ -15,6 +15,7 @@ typedef struct MacroArg MacroArg;
 struct MacroArg {
     MacroArg *next;
     char *name;
+    bool is_va_args;
     Token *tok;
 };
 
@@ -23,8 +24,16 @@ struct Macro {
     Macro *next;
     char *name;
     bool is_objlike;
+    bool is_builtin;
     MacroParam *params;
+    char *va_args_name;
     Token *body;
+};
+
+typedef struct PragmaOnce PragmaOnce;
+struct PragmaOnce {
+    PragmaOnce *next;
+    char *path;
 };
 
 typedef struct CondIncl CondIncl;
@@ -43,6 +52,7 @@ struct HideSet {
 
 static Macro *macros;
 static CondIncl *cond_incl;
+static PragmaOnce *pragma_once;
 static int include_depth;
 
 static Token *preprocess2(Token *tok);
@@ -160,7 +170,7 @@ static bool hideset_contains(HideSet *hs, const char *s, int len) {
     return false;
 }
 
-static MacroParam *read_macro_params(Token **rest, Token *tok) {
+static MacroParam *read_macro_params(Token **rest, Token *tok, char **va_args_name) {
     MacroParam head;
     head.next = NULL;
     MacroParam *cur = &head;
@@ -168,6 +178,13 @@ static MacroParam *read_macro_params(Token **rest, Token *tok) {
     while (!equal(tok, ")")) {
         if (cur != &head)
             tok = skip(tok, ",");
+
+        if (equal(tok, "...")) {
+            *va_args_name = "__VA_ARGS__";
+            *rest = skip(tok->next, ")");
+            return head.next;
+        }
+
         if (tok->kind != TK_IDENT)
             error_tok(tok, "expected macro parameter name");
         MacroParam *mp = xcalloc(1, sizeof(MacroParam));
@@ -188,21 +205,27 @@ static void read_macro_definition(Token **rest, Token *tok) {
     tok = tok->next;
 
     if (!tok->has_space && equal(tok, "(")) {
-        MacroParam *params = read_macro_params(&tok, tok->next);
+        char *va_args_name = NULL;
+        MacroParam *params = read_macro_params(&tok, tok->next, &va_args_name);
         Macro *m = add_macro(name, false, copy_line(rest, tok));
         m->params = params;
+        m->va_args_name = va_args_name;
     } else {
         add_macro(name, true, copy_line(rest, tok));
     }
 }
 
-static MacroArg *read_macro_arg_one(Token **rest, Token *tok) {
+static MacroArg *read_macro_arg_one(Token **rest, Token *tok, bool read_rest) {
     Token head;
     head.next = NULL;
     Token *cur = &head;
     int level = 0;
 
-    while (level > 0 || (!equal(tok, ",") && !equal(tok, ")"))) {
+    for (;;) {
+        if (level == 0 && equal(tok, ")"))
+            break;
+        if (!read_rest && level == 0 && equal(tok, ","))
+            break;
         if (tok->kind == TK_EOF)
             error_tok(tok, "premature end of macro arguments");
         if (equal(tok, "("))
@@ -221,7 +244,7 @@ static MacroArg *read_macro_arg_one(Token **rest, Token *tok) {
     return arg;
 }
 
-static MacroArg *read_macro_args(Token **rest, Token *tok, MacroParam *params) {
+static MacroArg *read_macro_args(Token **rest, Token *tok, MacroParam *params, char *va_args_name) {
     Token *start = tok;
     tok = tok->next->next;
 
@@ -232,9 +255,24 @@ static MacroArg *read_macro_args(Token **rest, Token *tok, MacroParam *params) {
     for (MacroParam *pp = params; pp; pp = pp->next) {
         if (cur != &head)
             tok = skip(tok, ",");
-        cur->next = read_macro_arg_one(&tok, tok);
+        cur->next = read_macro_arg_one(&tok, tok, false);
         cur = cur->next;
         cur->name = pp->name;
+    }
+
+    if (va_args_name) {
+        MacroArg *arg;
+        if (equal(tok, ")")) {
+            arg = xcalloc(1, sizeof(MacroArg));
+            arg->tok = new_eof(tok);
+        } else {
+            if (cur != &head)
+                tok = skip(tok, ",");
+            arg = read_macro_arg_one(&tok, tok, true);
+        }
+        arg->name = va_args_name;
+        arg->is_va_args = true;
+        cur->next = arg;
     }
 
     if (!equal(tok, ")"))
@@ -251,12 +289,154 @@ static MacroArg *find_arg(MacroArg *args, Token *tok) {
     return NULL;
 }
 
-static Token *subst(Token *tok, MacroArg *args) {
+// Formats a token list into a double-quoted C string literal token
+static Token *stringize(Token *hash, Token *arg_tok) {
+    int cap = 16;
+    for (Token *t = arg_tok; t->kind != TK_EOF; t = t->next)
+        cap += t->len + 2;
+
+    char *raw = xcalloc(1, (size_t)cap);
+    int len = 0;
+    for (Token *t = arg_tok; t->kind != TK_EOF; t = t->next) {
+        if (t != arg_tok && t->has_space)
+            raw[len++] = ' ';
+        memcpy(raw + len, t->loc, (size_t)t->len);
+        len += t->len;
+    }
+    raw[len] = '\0';
+
+    int esc_cap = len * 2 + 4;
+    char *q = xcalloc(1, (size_t)esc_cap);
+    int ql = 0;
+    q[ql++] = '"';
+    for (int i = 0; i < len; i++) {
+        if (raw[i] == '"' || raw[i] == '\\')
+            q[ql++] = '\\';
+        q[ql++] = raw[i];
+    }
+    q[ql++] = '"';
+    q[ql] = '\0';
+
+    Token *tok = copy_token(hash);
+    tok->kind = TK_STR;
+    tok->loc = q;
+    tok->len = ql;
+    tok->str = raw;
+    tok->ty = array_of(ty_char, len + 1);
+    return tok;
+}
+
+// Builds a string literal token from a plain C string
+static Token *new_str_token(const char *s, Token *tmpl) {
+    int len = (int)strlen(s);
+    int esc_cap = len * 2 + 4;
+    char *q = xcalloc(1, (size_t)esc_cap);
+    int ql = 0;
+    q[ql++] = '"';
+    for (int i = 0; i < len; i++) {
+        if (s[i] == '"' || s[i] == '\\')
+            q[ql++] = '\\';
+        q[ql++] = s[i];
+    }
+    q[ql++] = '"';
+    q[ql] = '\0';
+
+    Token *tok = copy_token(tmpl);
+    tok->kind = TK_STR;
+    tok->loc = q;
+    tok->len = ql;
+    tok->str = strndup_len(s, len);
+    tok->ty = array_of(ty_char, len + 1);
+    return tok;
+}
+
+// Builds a numeric token from an integer value
+static Token *new_num_token(int val, Token *tmpl) {
+    char buf[32];
+    int len = snprintf(buf, sizeof(buf), "%d", val);
+    Token *tok = copy_token(tmpl);
+    tok->kind = TK_NUM;
+    tok->val = val;
+    tok->loc = strndup_len(buf, len);
+    tok->len = len;
+    return tok;
+}
+
+// Concatenates two adjacent tokens into one token
+static Token *paste_tokens(Token *lhs, Token *rhs) {
+    char *buf = xcalloc(1, (size_t)(lhs->len + rhs->len + 3));
+    memcpy(buf, lhs->loc, (size_t)lhs->len);
+    memcpy(buf + lhs->len, rhs->loc, (size_t)rhs->len);
+    buf[lhs->len + rhs->len] = '\n';
+
+    Token *tok = tokenize(lhs->filename, buf);
+    if (tok->kind == TK_EOF || tok->next->kind != TK_EOF)
+        error_tok(lhs, "pasting tokens formed an invalid token");
+
+    Token *res = copy_token(tok);
+    res->at_bol = lhs->at_bol;
+    res->has_space = lhs->has_space;
+    res->filename = lhs->filename;
+    res->line_no = lhs->line_no;
+    return res;
+}
+
+static Token *subst(Token *tok, MacroArg *args, Token *inv) {
     Token head;
     head.next = NULL;
     Token *cur = &head;
 
     while (tok->kind != TK_EOF) {
+        if (equal(tok, "#") && tok->next->kind != TK_EOF) {
+            MacroArg *arg = find_arg(args, tok->next);
+            if (arg) {
+                cur->next = stringize(inv ? inv : tok, arg->tok);
+                cur = cur->next;
+                tok = tok->next->next;
+                continue;
+            }
+        }
+
+        if (equal(tok, ",") && equal(tok->next, "##") && tok->next->next->kind != TK_EOF) {
+            MacroArg *arg = find_arg(args, tok->next->next);
+            if (arg && arg->is_va_args) {
+                if (arg->tok->kind != TK_EOF) {
+                    cur->next = copy_token(tok);
+                    cur = cur->next;
+                    for (Token *t = arg->tok; t->kind != TK_EOF; t = t->next) {
+                        cur->next = copy_token(t);
+                        cur = cur->next;
+                    }
+                }
+                tok = tok->next->next->next;
+                continue;
+            }
+        }
+
+        if (equal(tok, "##") && tok->next->kind != TK_EOF) {
+            tok = tok->next;
+            MacroArg *arg = find_arg(args, tok);
+            Token *rhs_list = arg ? arg->tok : tok;
+            if (rhs_list->kind != TK_EOF) {
+                if (cur != &head) {
+                    Token *next_link = cur->next;
+                    *cur = *paste_tokens(cur, rhs_list);
+                    cur->next = next_link;
+                } else {
+                    cur->next = copy_token(rhs_list);
+                    cur = cur->next;
+                }
+                if (arg) {
+                    for (Token *t = rhs_list->next; t->kind != TK_EOF; t = t->next) {
+                        cur->next = copy_token(t);
+                        cur = cur->next;
+                    }
+                }
+            }
+            tok = tok->next;
+            continue;
+        }
+
         MacroArg *arg = find_arg(args, tok);
         if (arg) {
             for (Token *t = arg->tok; t->kind != TK_EOF; t = t->next) {
@@ -268,6 +448,10 @@ static Token *subst(Token *tok, MacroArg *args) {
         }
         cur->next = copy_token(tok);
         cur = cur->next;
+        if (inv) {
+            cur->filename = inv->filename;
+            cur->line_no = inv->line_no;
+        }
         tok = tok->next;
     }
 
@@ -283,9 +467,23 @@ static Token *expand_macro_with_hs(Token **rest, Token *tok, HideSet *hs) {
     if (!m)
         return NULL;
 
+    if (m->is_builtin) {
+        Token *res = NULL;
+        if (strcmp(m->name, "__FILE__") == 0)
+            res = new_str_token(tok->filename ? tok->filename : "", tok);
+        else if (strcmp(m->name, "__LINE__") == 0)
+            res = new_num_token(tok->line_no, tok);
+        if (res) {
+            res->next = new_eof(tok);
+            *rest = tok->next;
+            return res;
+        }
+    }
+
     if (m->is_objlike) {
         HideSet *next_hs = hideset_union(hs, new_hideset(m->name));
-        Token *body = append_tokens(m->body, new_eof(tok));
+        Token *raw_body = append_tokens(m->body, new_eof(tok));
+        Token *body = subst(raw_body, NULL, tok);
         Token *expanded = NULL;
         Token head;
         head.next = NULL;
@@ -318,8 +516,8 @@ static Token *expand_macro_with_hs(Token **rest, Token *tok, HideSet *hs) {
         return NULL;
 
     Token *rparen = tok;
-    MacroArg *args = read_macro_args(&rparen, tok, m->params);
-    Token *body = subst(m->body, args);
+    MacroArg *args = read_macro_args(&rparen, tok, m->params, m->va_args_name);
+    Token *body = subst(m->body, args, tok);
     HideSet *next_hs = hideset_union(hs, new_hideset(m->name));
 
     Token head;
@@ -764,6 +962,72 @@ static char *resolve_local_include(const char *from_file, const char *inc_name) 
     return strndup_len(inc_name, (int)strlen(inc_name));
 }
 
+// Normalizes a header path so #pragma once matches equivalent relative paths
+static char *normalize_path(const char *path) {
+    int n = (int)strlen(path);
+    char **segs = xcalloc((size_t)(n + 1), sizeof(char *));
+    int nsegs = 0;
+    bool is_abs = (path[0] == '/');
+
+    int i = 0;
+    while (i < n) {
+        while (i < n && path[i] == '/')
+            i++;
+        if (i >= n)
+            break;
+        int start = i;
+        while (i < n && path[i] != '/')
+            i++;
+        int slen = i - start;
+        if (slen == 1 && path[start] == '.')
+            continue;
+        if (slen == 2 && path[start] == '.' && path[start + 1] == '.') {
+            if (nsegs > 0 && strcmp(segs[nsegs - 1], "..") != 0)
+                nsegs--;
+            else if (!is_abs)
+                segs[nsegs++] = "..";
+            continue;
+        }
+        segs[nsegs++] = strndup_len(path + start, slen);
+    }
+
+    int out_cap = n + 4;
+    char *out = xcalloc(1, (size_t)out_cap);
+    int pos = 0;
+    if (is_abs)
+        out[pos++] = '/';
+    for (int j = 0; j < nsegs; j++) {
+        if (j > 0)
+            out[pos++] = '/';
+        int sl = (int)strlen(segs[j]);
+        memcpy(out + pos, segs[j], (size_t)sl);
+        pos += sl;
+    }
+    if (pos == 0)
+        out[pos++] = '.';
+    out[pos] = '\0';
+    return out;
+}
+
+static bool has_pragma_once(const char *path) {
+    char *norm = normalize_path(path);
+    for (PragmaOnce *p = pragma_once; p; p = p->next) {
+        if (strcmp(p->path, norm) == 0)
+            return true;
+    }
+    return false;
+}
+
+static void add_pragma_once(const char *path) {
+    char *norm = normalize_path(path);
+    if (has_pragma_once(norm))
+        return;
+    PragmaOnce *p = xcalloc(1, sizeof(PragmaOnce));
+    p->path = norm;
+    p->next = pragma_once;
+    pragma_once = p;
+}
+
 static Token *preprocess2(Token *tok) {
     Token head;
     head.next = NULL;
@@ -798,17 +1062,22 @@ static Token *preprocess2(Token *tok) {
             bool is_dquote = false;
             char *inc_name = read_include_filename(&tok, tok->next, &is_dquote);
             Token *inc_tok = NULL;
+            char *key_path = inc_name;
 
             if (!is_dquote) {
                 const char *vhdr = builtin_header(inc_name);
                 if (vhdr) {
+                    if (has_pragma_once(inc_name))
+                        continue;
                     char *copy = strndup_len(vhdr, (int)strlen(vhdr));
                     inc_tok = tokenize(inc_name, copy);
                 }
             }
             if (!inc_tok) {
-                char *path = resolve_local_include(start->filename, inc_name);
-                inc_tok = tokenize_file(path);
+                key_path = resolve_local_include(start->filename, inc_name);
+                if (has_pragma_once(key_path))
+                    continue;
+                inc_tok = tokenize_file(key_path);
             }
 
             include_depth++;
@@ -900,8 +1169,33 @@ static Token *preprocess2(Token *tok) {
             continue;
         }
 
-        if (equal(tok, "error"))
-            error_tok(tok, "#error directive encountered");
+        if (equal(tok, "pragma")) {
+            tok = tok->next;
+            if (equal(tok, "once")) {
+                add_pragma_once(start->filename ? start->filename : "");
+                tok = skip_line(tok->next);
+            } else {
+                copy_line(&tok, tok);
+            }
+            continue;
+        }
+
+        if (equal(tok, "error")) {
+            Token *msg = copy_line(&tok, tok->next);
+            char buf[512];
+            int pos = 0;
+            for (Token *t = msg; t->kind != TK_EOF && pos < (int)sizeof(buf) - 2; t = t->next) {
+                if (t != msg && t->has_space && pos < (int)sizeof(buf) - 2)
+                    buf[pos++] = ' ';
+                int n = t->len;
+                if (pos + n > (int)sizeof(buf) - 1)
+                    n = (int)sizeof(buf) - 1 - pos;
+                memcpy(buf + pos, t->loc, (size_t)n);
+                pos += n;
+            }
+            buf[pos] = '\0';
+            error_tok(start, "#error %s", buf);
+        }
 
         error_tok(tok, "invalid preprocessor directive");
     }
@@ -946,12 +1240,16 @@ static void join_adjacent_string_literals(Token *tok) {
 Token *preprocess(Token *tok) {
     macros = NULL;
     cond_incl = NULL;
+    pragma_once = NULL;
     include_depth = 0;
 
     if (target_os == TARGET_WINDOWS)
         add_macro("_WIN32", true, tokenize("<builtin>", "1\n"));
     else
         add_macro("__linux__", true, tokenize("<builtin>", "1\n"));
+
+    add_macro("__FILE__", true, NULL)->is_builtin = true;
+    add_macro("__LINE__", true, NULL)->is_builtin = true;
 
     Token *res = preprocess2(tok);
     if (cond_incl)

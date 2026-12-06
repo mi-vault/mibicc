@@ -677,4 +677,67 @@ assert 42 "static const int G = 42; static int helper(void) { return G; } int ma
 assert 10 "int main(void) { static int arr[] = {1, 2, 3, 4}; return arr[0] + arr[1] + arr[2] + arr[3]; }"
 assert 15 "struct P { int a; int b; }; struct P gp = {.b = 10, .a = 5}; int main(void) { return gp.a + gp.b; }"
 
+# Step 19: do-while loops
+assert_main 1  "int i = 0; do { i++; } while (0); return i;"
+assert_main 10 "int i = 0, s = 0; do { s += i; i++; } while (i < 5); return s;"
+assert_main 6  "int i = 0; do { i++; if (i == 6) break; } while (i < 20); return i;"
+assert_main 18 "int i = 0, s = 0; do { i++; if (i == 3) continue; s += i; } while (i < 6); return s;"
+assert_main 12 "int a = 0, c = 0; do { int b = 0; do { b++; c++; } while (b < 4); a++; } while (a < 3); return c;"
+
+# Step 19: local aggregate, string-array, and designated initializers
+assert_main 6   "int a[] = {1, 2, 3}; return a[0] + a[1] + a[2];"
+assert_main 10  "int a[5] = {4, 6}; return a[0] + a[1] + a[2] + a[3] + a[4];"
+assert_main 10  "int m[2][2] = {{1, 2}, {3, 4}}; return m[0][0] + m[0][1] + m[1][0] + m[1][1];"
+assert_main 6   'char s[] = "hello"; return sizeof(s);'
+assert_main 108 'char s[] = "hello"; return s[2] + s[5];'
+assert_main 104 'char s[8] = "hi"; return s[0] + s[2] + s[7];'
+assert_main 15  "struct P { int a; int b; }; struct P p = {5, 10}; return p.a + p.b;"
+assert_main 20  "struct P { int a; int b; int c; }; struct P p = {.c = 15, .a = 5}; return p.a + p.b + p.c;"
+assert_main 14  "struct P { int a; int b; }; struct P pts[] = {{1, 2}, {.b = 8, .a = 3}}; return pts[0].a + pts[0].b + pts[1].a + pts[1].b;"
+assert_main 11  "int x = 5; int a[2] = {x + 1, x}; return a[0] + a[1];"
+assert_main 42  "union U { int a; char b; }; union U u = {.b = 42}; return u.b;"
+
+# Step 19: function pointers & indirect calls
+assert 5  "int fp_add(int a, int b) { return a + b; } int main(void) { int (*fp)(int, int) = fp_add; return fp(2, 3); }"
+assert 9  "int fp_mul(int a, int b) { return a * b; } int main(void) { int (*fp)(int, int) = &fp_mul; return (*fp)(3, 3); }"
+assert 11 "int fp_add(int a, int b) { return a + b; } int fp_apply(int (*op)(int, int), int x, int y) { return op(x, y); } int main(void) { return fp_apply(fp_add, 5, 6); }"
+assert 25 "int fp_sq(int x) { return x * x; } typedef int (*fn1)(int); int main(void) { fn1 f = fp_sq; return f(5); }"
+assert 14 "int fp_add(int a, int b) { return a + b; } int fp_sub(int a, int b) { return a - b; } int main(void) { int (*ops[2])(int, int) = {fp_add, fp_sub}; return ops[0](10, 2) + ops[1](5, 3); }"
+assert 21 "int fp_add6(int a, int b, int c, int d, int e, int f) { return a+b+c+d+e+f; } int main(void) { int (*fp)(int,int,int,int,int,int) = fp_add6; return fp(1,2,3,4,5,6); }"
+assert 7  "int fp_add(int a, int b) { return a + b; } int (*gfp)(int, int) = fp_add; int main(void) { return gfp(3, 4); }"
+assert 13 "struct S { int (*cb)(int, int); }; int fp_add(int a, int b) { return a + b; } int main(void) { struct S s = {.cb = fp_add}; return s.cb(6, 7); }"
+./mibicc --target=windows -e "int fp_add(int a, int b) { return a + b; } int main(void) { int (*fp)(int, int) = fp_add; return fp(2, 3); }" -o tmp.s && grep -q 'call \*%rax' tmp.s && echo "[windows] indirect call asm => OK" || exit 1
+
+# Step 19: preprocessor (#, ##, __VA_ARGS__, __FILE__, __LINE__, #pragma once, #error)
+assert 250 '#define STR(x) #x
+int main(void) { char *s = STR(hello   world); return s[0] + s[5] + s[8]; }'
+assert 42  '#define CAT(a, b) a ## b
+int main(void) { int xy = 42; return CAT(x, y); }'
+assert 30  '#define SUM3(a, b, c) ((a)+(b)+(c))
+#define CALL(fn, ...) fn(__VA_ARGS__)
+int main(void) { return CALL(SUM3, 5, 10, 15); }'
+assert 15  '#define PICK(a, ...) sum_pair(a, ##__VA_ARGS__)
+int sum_pair(int a, int b) { return a + b; }
+int main(void) { return PICK(5, 10); }'
+assert 1   '#define _L __LINE__
+int main(void) { int ln = _L; return ln == 2 && __FILE__[0] != 0; }'
+assert 0   '#pragma once
+int main(void) { return 0; }'
+cat << 'EOF' > /tmp/mibicc_once_test.h
+#pragma once
+int once_val = 42;
+EOF
+cat << 'EOF' > /tmp/mibicc_once_main.c
+#include "/tmp/mibicc_once_test.h"
+#include "/tmp/mibicc_once_test.h"
+int main(void) { return once_val; }
+EOF
+./mibicc /tmp/mibicc_once_main.c -o tmp.s || exit 1
+gcc -static -z noexecstack -o tmp tmp.s test_helpers.o || exit 1
+./tmp; actual="$?"; rm -f /tmp/mibicc_once_test.h /tmp/mibicc_once_main.c
+if [ "$actual" != "42" ]; then echo "#pragma once => 42 expected, got $actual"; exit 1; fi
+echo "#pragma once => 42"
+assert_error '#error "boom"
+int main(void) { return 0; }'
+
 echo OK

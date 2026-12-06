@@ -405,3 +405,21 @@ Step 18b completes the self-hosting milestone: `mibicc` now compiles all 6 of it
 - **Aggregate initializers & relocations:** Unsized arrays (`kw[]`), positional array/struct brace initializers, and `.member = expr` designated struct initializers backed by `Relocation` entries in `emit_data()`.
 - **64-bit immediates & variadics:** `movabs` for immediates outside signed 32-bit range (`LONG_MAX`/`LONG_MIN`), plus System V `va_list` / `__builtin_va_start` register-save area support so `vfprintf(stderr, fmt, ap)` works natively with glibc.
 - **Additional built-in headers:** `<ctype.h>`, `<errno.h>`, and `<stdarg.h>`, alongside `stdin`/`stdout`/`stderr` and `strtol`/`strtoul`/`strerror`.
+
+---
+
+## 19. `do-while`, Local Aggregate Initializers, Function Pointers, and Preprocessor Upgrades
+
+Step 19 closes major remaining C99 gaps across control flow, local initialization, indirect calls, and macro preprocessing while maintaining byte-identical Stage 3 self-hosting (`make selfhost`).
+
+### `do-while` & Local Aggregate Initializers:
+- **`do { ... } while (cond);`:** Added the `do` keyword, `ND_DO` AST node, and post-condition loop codegen (`cont_label` placed before the `cond` check so `continue;` evaluates the loop condition cleanly).
+- **Local initializers:** Added `ND_MEMZERO` (`rep stosb`) and recursive `InitDesig`-based assignment lowering (`emit_lvar_init()`) for local arrays (including unsized `a[] = {1, 2, 3}`, multi-dimensional arrays, and string initializers `char s[] = "hello"`), local `struct`/`union` brace initializers, and `.member = expr` designated initializers.
+
+### Function Pointers & Indirect Calls:
+- **Parenthesized declarators:** Extended `declarator()` to parse parenthesized declarators like `int (*fp)(int, int)` and abstract casts `(int (*)(int))`, plus automatic parameter `TY_FUNC` -> pointer decay in `func_params()`.
+- **Postfix calls & ABI codegen:** Moved call parsing into `postfix()` (`funcall_expr()`) and resolved declared function designators via `func_to_var()`, skipping pointer dereference in `load()` for `TY_FUNC`. `gen_expr()` emits indirect calls cleanly across both ABIs (`call *%r10` on System V Linux and `call *%rax` on Windows x64), and global pointer initializers also accept function addresses.
+
+### C99 Preprocessor Completeness:
+- Added token `line_no` tracking in `tokenize()` (`add_line_numbers()`) and built-in dynamic macros `__FILE__` and `__LINE__`.
+- Added `#` stringizing (`stringize()`), `##` token pasting (`paste_tokens()`, lexed with `"##"`), variadic macros (`...`, `__VA_ARGS__`, and `, ##__VA_ARGS__` empty-argument comma elision), path-normalized `#pragma once`, and full message reporting for `#error`.

@@ -90,6 +90,7 @@ echo $?  # Outputs the evaluated result
 - [x] **Step 17:** Logical operators (`!`, `&&`, `||`), `switch`/`break`/`continue`, `enum`, `++`/`--`, `+=`, `?:`
 - [x] **Step 18a:** Preprocessor (`#include`, `#define`, `#if`/`#ifdef`), explicit casts, and integer widths (`_Bool`, `short`, `long`, `unsigned`)
 - [x] **Step 18b:** Self-hosting (`mibicc` compiling `mibicc` to a byte-identical Stage 3 fixed point)
+- [x] **Step 19:** `do-while`, local aggregate & designated initializers, function pointers, and C99 preprocessor upgrades (`#`, `##`, `__VA_ARGS__`, `__FILE__`, `__LINE__`, `#pragma once`)
 
 ## Building and Testing
 

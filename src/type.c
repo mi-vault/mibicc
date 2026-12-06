@@ -173,6 +173,15 @@ static void add_type_depth(Node *node, int depth) {
         return;
 
     case ND_FUNCALL:
+        if (node->lhs) {
+            Type *ty = node->lhs->ty;
+            if (ty->kind == TY_PTR && ty->base->kind == TY_FUNC)
+                node->func_ty = ty->base;
+            else if (ty->kind == TY_FUNC)
+                node->func_ty = ty;
+            else
+                error_tok(node->tok, "called object is not a function or function pointer");
+        }
         node->ty = node->func_ty ? node->func_ty->return_ty : ty_int;
         return;
 

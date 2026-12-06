@@ -31,6 +31,7 @@ struct Token {
     bool has_space;
     char *filename;
     char *file_input;
+    int line_no;
 };
 
 typedef enum {
@@ -153,6 +154,7 @@ typedef enum {
     ND_RETURN,
     ND_IF,
     ND_WHILE,
+    ND_DO,
     ND_FOR,
     ND_SWITCH,
     ND_CASE,
@@ -164,6 +166,7 @@ typedef enum {
     ND_DEREF,
     ND_MEMBER,
     ND_CAST,
+    ND_MEMZERO,
 } NodeKind;
 
 typedef struct Node Node;
