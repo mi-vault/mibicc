@@ -107,6 +107,25 @@ make test
 make selfhost
 ```
 
+### Optional: report results to TestBench
+
+With [TestBench](https://github.com/mi-vault/testbench) running, the suite can
+report every run there (`testbench_report.py`, stdlib-only, best-effort — it
+can never break or slow down `make test`). Failures are sent immediately
+(each enqueues a `test.failed` alert); passes are sent as one summary record
+at flush.
+
+```bash
+export TESTBENCH_URL=http://127.0.0.1:8080        # or your deployed instance
+export TESTBENCH_INGEST_TOKEN=tb_ing_...           # from TestBench admin API
+make test
+```
+
+Unset both variables and the suite behaves exactly as before. Note: inside
+WSL, `127.0.0.1` on the Windows side is usually unreachable (NAT mode) —
+point `TESTBENCH_URL` at the gateway IP (`ip route show default`) or run
+TestBench inside WSL.
+
 ## Contributing & Feedback
 
 Ideas, bug reports, forks, and pull requests are welcome! See [CONTRIBUTING.md](CONTRIBUTING.md) for how to get started, or open a suggestion using the GitHub issue templates.

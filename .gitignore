@@ -3,3 +3,5 @@ mibicc
 *.s
 tmp*
 *~
+.testbench-batch.json
+__pycache__/

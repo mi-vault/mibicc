@@ -1,8 +1,22 @@
 #!/bin/bash
 
+# Optional TestBench reporting (Step 16): when TESTBENCH_URL +
+# TESTBENCH_INGEST_TOKEN are set, each case is timed and reported best-effort
+# (failures immediately, passes as one summary at flush). The suite's own
+# behavior/exit codes are unchanged either way — see testbench_report.py.
+TB_PY="python3"
+command -v "$TB_PY" >/dev/null 2>&1 || TB_PY="python"
+tb_report() {
+  if [ -n "${TESTBENCH_URL:-}" ] && [ -n "${TESTBENCH_INGEST_TOKEN:-}" ]; then
+    "$TB_PY" testbench_report.py "$@" >/dev/null 2>&1 || true
+  fi
+}
+tb_report init
+
 assert() {
   expected="$1"
   input="$2"
+  _tb_start=$(date +%s%3N)
 
   ./mibicc -e "$input" -o tmp.s || exit 1
   gcc -static -z noexecstack -o tmp tmp.s test_helpers.o || exit 1
@@ -11,8 +25,11 @@ assert() {
 
   if [ "$actual" = "$expected" ]; then
     echo "$input => $actual"
+    tb_report pass "assert:$input" "$(( $(date +%s%3N) - _tb_start ))"
   else
     echo "$input => $expected expected, but got $actual"
+    tb_report fail "assert:$input" "$(( $(date +%s%3N) - _tb_start ))" "$expected" "$actual"
+    tb_report flush
     exit 1
   fi
 }
@@ -27,6 +44,7 @@ assert_target() {
   expected="$1"
   target="$2"
   input="$3"
+  _tb_start=$(date +%s%3N)
 
   ./mibicc "--target=$target" -e "$input" -o tmp.s || exit 1
   gcc -static -z noexecstack -o tmp tmp.s test_helpers.o || exit 1
@@ -35,8 +53,11 @@ assert_target() {
 
   if [ "$actual" = "$expected" ]; then
     echo "[$target] $input => $actual"
+    tb_report pass "assert_target[$target]:$input" "$(( $(date +%s%3N) - _tb_start ))"
   else
     echo "[$target] $input => $expected expected, but got $actual"
+    tb_report fail "assert_target[$target]:$input" "$(( $(date +%s%3N) - _tb_start ))" "$expected" "$actual"
+    tb_report flush
     exit 1
   fi
 }
@@ -740,4 +761,5 @@ echo "#pragma once => 42"
 assert_error '#error "boom"
 int main(void) { return 0; }'
 
+tb_report flush
 echo OK
